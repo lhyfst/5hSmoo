@@ -1,115 +1,51 @@
 # 5hSmoo
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[English](README.en.md) | 简体中文
+用 ChatGPT Plus 跑 Codex，有五小时额度限制。**5hSmoo**（Codex 5-hour limit smoother）提前开窗，尽量把刷新点安排在工作时段中间，让你在同一段工作时间里先用上一窗的剩余额度，再用新一窗。额度恢复后，它也能在你标记的开窗时刻，自动续上因五小时限额中断的任务。
 
-**5hSmoo** (Codex 5-hour limit smoother) 是一个专为 Mac 用户设计的开源菜单栏工具。
+[English](README.en.md) · [MIT](LICENSE)
 
-它的唯一目标是：**通过主动调整“开窗”时机，让 Codex 的 5 小时额度在你最需要的时候刷新，避免高强度工作被限额强行打断。**
+## 工作原理
 
----
+上一窗结束后，[第一条计入额度的请求](https://help.openai.com/en/articles/20001516)会启动新的五小时窗口。5hSmoo 在你设定的时间发一条很小的请求，这就是「开窗」。
 
-## 为什么你需要它？
+![同样是上午八点到十二点工作：A 从八点开窗到十三点刷新；B 从五点开窗到十点刷新。圆点表示开窗，菱形表示刷新。](Resources/Brand/Window-timing.svg)
 
-在使用 ChatGPT Plus / Codex 进行高强度开发时，你一定遇到过这种尴尬：
-> 早上 **09:00** 准时开工。疯狂写代码到 **11:30**，突然提示“额度已用尽，请在 **14:00** 后重试”。你不得不被迫中断，干等两个半小时。
+蓝底是 **08:00–12:00** 的工作时段，菱形是刷新点。A 在 08:00 开工才开窗，要等到 13:00 刷新；B 在 05:00 开窗，**10:00 正好在工作中段刷新**。变的是刷新时间，不是每窗或每周的额度上限。
 
-### 为什么会这样？（对用户不划算的默认机制）
-根据 [OpenAI 的官方额度规则](https://help.openai.com/en/articles/20001516)，Codex 的 5 小时额度窗口**并不是固定时间刷新的**。只有当上一个窗口到期且处于空闲时，你发送的**第一条计费请求**才会激活下一个 5 小时窗口。
+## 安装到 Mac
 
-也就是说：
-* 如果你 09:00 发出第一条消息，新窗口就在 09:00 开启，并在 **14:00** 刷新。
-* 如果你在 11:30 用完了额度，你必须等到 14:00。整个上午的黄金工作时间，你实际上只有一窗（5 小时）的额度。
+**安装打包好的 App 不需要 Xcode。** 在本仓库的 **Releases** 中，如果有适合你 Mac 的已公证安装包，下载、解压，把 `5hSmoo.app` 拖到「应用程序」并打开即可。`Source code (zip)` 是源码，不是安装包。
 
-### 5hSmoo 是如何解决的？
-5hSmoo 允许你安排自动“开窗”。它会在你工作前（例如清晨 **05:00**）在后台自动发送一条极小的空请求（`Reply with OK.`），提前把 5 小时窗口激活。
+<details>
+<summary>只有源码时怎么安装？</summary>
 
-对比一下：
+1. 下载并解压源码。编译只需带 Swift 6 或更新版本的 [Apple 命令行工具](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)，不用安装完整 Xcode。没有工具时，在终端运行 `xcode-select --install`。
+2. 在终端输入 `cd` 和一个空格，把含 `Package.swift` 的文件夹拖进去，按回车，再运行 `bash scripts/build_app.sh`。
+3. 把生成的 `out/5hSmoo.app` 拖到「应用程序」，双击打开。
 
-| 策略 | 早上 09:00 – 12:00 的额度体验 | 黄金工作时间的可用额度 |
-| :--- | :--- | :--- |
-| **不提前开窗** (默认) | 09:00 开工激活窗口。11:30 额度耗尽，**必须死等至 14:00** 刷新。 | 仅 1 窗额度（中途被打断） |
-| **05:00 提前开窗** (5hSmoo) | 09:00 开工时，清晨的窗口已走完 4 小时；你先使用这一窗的额度；<br>**10:00 准时迎来额度刷新**，无缝衔接下一窗。 | **2 窗额度**（工作不被打断） |
+也可以把仓库链接发给 Agent：「帮我安装 5hSmoo，优先用已公证的 App；只有源码时先问我再编译。不要改我的计划或启用自动发送。」
 
-> **特别说明：** 5hSmoo **不会增加你的总额度**，它只是帮你“挪动”了刷新时间，把等待期转移到了你睡觉或不工作的空闲时段。如果你平时用量很低，从来用不完额度，那不需要使用本项目。
+</details>
 
----
+## 使用
 
-## 快速上手
+1. 用个人 ChatGPT Plus 账号登录 Codex。点菜单栏里的 5hSmoo → **设置 → 计划**，选择「默认方案」：每天 **05:00、10:00、15:00、20:00** 开窗。
+2. 在「工作」行拖出自己的忙碌时段；在「开窗」行点空白处添加时间，拖动标签调整。想在几点刷新，就往前数五小时设开窗。
+3. 在「概览」开启「自动开窗」，并让 Mac 在开窗时保持唤醒、App 保持运行。下图只有 **20:00** 是「开窗＋继续」：点该时间选中这个动作，再在「概览」允许自动继续。其他三个时点只开窗。
 
-### 1. 从源码编译安装 (推荐)
-本项目专为 macOS 编写，已在 Apple Silicon (macOS 15+) 上通过验证。你需要安装 Xcode 16+（自带 Swift 6+ 工具链）和 Python 3。
+<img src="Resources/Brand/Plan-preview.png" width="720" alt="计划页：05:00、10:00、15:00 只开窗，20:00 的紫色标签表示开窗并继续任务；下方是全天用量曲线。">
 
-```bash
-# 1. 克隆仓库
-git clone https://github.com/heyuan/5hSmoo.git
-cd 5hSmoo
+<details>
+<summary>让 Agent 帮你排计划</summary>
 
-# 2. 编译并组装 App
-bash scripts/build_app.sh
+在「设置 → 更多 → 复制命令行路径」取得 `smoo` 的路径，告诉 Agent：「根据我的工作时段和近期用量设计方案，先给我看，等我确认再保存。」
 
-# 3. 运行
-open out/5hSmoo.app
-```
-编译成功后，App 会出现在你的 macOS 菜单栏。你可以将 `out/5hSmoo.app` 拖入 `/Applications` 方便日常使用。
+**预览示例：** `smoo plan preview --open 05:00,10:00,15:00,20:00 --json` 只预览这四个示例时刻，不会改动计划。把时间换成适合你的即可。
 
-### 2. 给 Agent 的安装指令 (如果你习惯让 AI 帮你干活)
-你可以把以下 Prompt 复制给你的 Agent（如 Cursor, Windsurf, Devin 或本地 Copilot），它会自动帮你安装并拉起 App：
+</details>
 
-> 请帮我安装此仓库的 5hSmoo。
-> 1. 确认当前为 macOS 平台；
-> 2. 在根目录下运行 `bash scripts/build_app.sh` 编译打包；
-> 3. 编译成功后，通过 `open out/5hSmoo.app` 运行该应用程序。
-> 4. 完成后告诉我状态。不要修改我的系统安全设置，也不要自行更改我的自动开窗或续跑配置。
+## TODO
 
----
-
-## 如何配置计划 (Schedule)
-
-运行 5hSmoo 后，点击菜单栏图标 → **设置** 进入主界面：
-
-1. **选择方案**：在「计划」页，我们提供了一个符合绝大多数人作息的**默认方案**。点击「...」菜单并选择**重置默认方案**即可一键套用。
-   * **开窗时间**：`05:00`、`10:00`、`15:00`、`20:00`
-   * **工作时段**：`08:00–12:00`、`13:00–18:00`、`18:00–23:00`
-2. **个性化微调**：
-   * 在「工作」行，左右拖动鼠标可以划定你每天的忙碌时段。
-   * 在「开窗」行，点击空白处可以新增开窗点，拖动标签可以微调时间。
-   * **黄金法则**：*想在何点刷新，就往前数 5 小时设为开窗点。*
-3. **开窗 + 继续 (可选)**：
-   点击时间标签可以切换动作。默认是「只开窗」；如果某个时点你想续上之前因为限额被挂起的任务，可以设为「开窗 + 继续」（建议设在不工作前的最后一窗，如 20:00）。
-4. **启动服务**：
-   回到「概览」页，打开**自动开窗**开关。
-
-<img src="Resources/Brand/Plan-preview.png" width="720" alt="5hSmoo 计划配置界面">
-
-*(提示：图中所有示例计划与用量均为合成数据。)*
-
-### 🤖 让你的 Agent 帮你调优计划
-App 内嵌了完善的命令行工具 `smoo`。点击 **设置 → 更多 → 复制命令行路径** 即可拿到可执行文件路径。你可以让你的开发 Agent 读入你的实际使用习惯，并帮你设计最合理的开窗方案：
-
-> 我的 5hSmoo 命令行路径是 `/path/to/smoo`。请分析我的使用记录（运行 `smoo usage --weeks 4`），然后根据我的工作时间，通过 `smoo plan preview --open 05:00,10:00,15:00,20:00 --json` 帮我生成一份预览方案。确认无误后提示我应用，不要私自修改。
-
----
-
-## 隐私与安全
-
-* **数据不出本地**：5hSmoo 所有的使用历史、方案数据均保存在本地 `~/Library/Application Support/QuotaWindowScheduler/` 下，绝不上传任何服务器。
-* **极简发送**：自动开窗默认仅发送一句最简单的 `Reply with OK.`。
-* **无侵入**：我们不修改你的网络代理，不读取你的对话具体正文（仅通过本地 app-server 读取对话状态元数据），不修改任何系统级别的电源或账户凭证设置。
-* 更多细节请参阅 [PRIVACY.md](PRIVACY.md)。
-
----
-
-## 路线图 & TODO
-
-- [ ] 支持 Windows 等更多操作系统平台
-- [ ] 兼容更多除 OpenAI 之外采用类似 5h 限额机制的订阅服务
-- [ ] 优化跨时区、睡眠唤醒状态下的平滑调控算法
-
----
-
-## 反馈与贡献
-
-* **遇到 Bug 或有新想法？** 欢迎直接在 [GitHub Issues](https://github.com/heyuan/5hSmoo/issues) 提交反馈。
-* **敏感信息？** 如果不便公开，请发送邮件至 [lhyfst@gmail.com](mailto:lhyfst@gmail.com)。
-* 欢迎阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 参与项目开发。感谢支持！
+- [ ] 支持 Windows、Linux 等更多操作系统。
+- [ ] 适配更多五小时会话窗口：[Claude Pro / Max（Claude Code）](https://support.claude.com/en/articles/11647753) 和 [MiniMax M Plan Go / Explore / Build](https://platform.minimax.cn/docs/m-plan/usage-rules) 的适用模型。
+- [ ] 支持滚动五小时额度的统计：[GLM Coding Plan Lite / Pro / Max](https://docs.bigmodel.cn/cn/coding-plan/overview)、[Kimi Code（Kimi Plus 及以上）](https://www.kimi.com/zh-cn/help/kimi-code/benefits)。

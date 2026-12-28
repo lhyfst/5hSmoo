@@ -1,115 +1,51 @@
 # 5hSmoo
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-English | [简体中文](README.md)
+Codex on ChatGPT Plus has a five-hour usage limit. **5hSmoo** (Codex 5-hour limit smoother) opens a window early to bring the reset into the middle of your work session. You can use what’s left in one window, then draw on the next. Once quota is available again, the app can also resume a task stopped by the five-hour limit at an opening you’ve marked.
 
-**5hSmoo** (Codex 5-hour limit smoother) is an open-source macOS menu-bar utility designed to keep your development flowing.
+[简体中文](README.md) · [MIT](LICENSE)
 
-Its sole purpose: **By actively aligning the "opening" of your 5-hour quota windows, it ensures your OpenAI/Codex limits reset right when you need them—preventing mid-session interruptions during high-intensity work.**
+## How it works
 
----
+After a window ends, [the first request that counts toward the limit](https://help.openai.com/en/articles/20001516) starts the next five-hour window. 5hSmoo opens it by sending one small request at the time you choose.
 
-## Why do you need it?
+![For the same eight-to-noon work session, A opens at eight and resets at one in the afternoon; B opens at five and resets at ten. Circles mark openings; diamonds mark resets.](Resources/Brand/Window-timing.svg)
 
-If you use ChatGPT Plus or Codex heavily, you’ve likely run into this frustrating roadblock:
-> You start working at **09:00**. You are in the zone, writing code until **11:30**, when a message pops up: "You've reached your limit. Try again after **14:00**." Your momentum is completely crushed for the next two and a half hours.
+The blue band is your **08:00–12:00** work session; the diamonds mark resets. In A, starting at 08:00 puts the reset at 13:00, after the session. In B, opening at 05:00 puts the **10:00 reset halfway through your morning**. Neither the five-hour cap nor the weekly cap changes.
 
-### Why does this happen? (The default disadvantageous mechanism)
-According to [OpenAI's official usage notes](https://help.openai.com/en/articles/20001516), Codex's 5-hour quota windows **do not reset at fixed times**. Instead, after a previous window expires and becomes idle, the **very first counted request** you send starts the next 5-hour timer.
+## Install on your Mac
 
-This means:
-* If you send your first query at 09:00, your quota window begins at 09:00 and resets at **14:00**.
-* If you hit your limit at 11:30, you must wait until 14:00. For your entire morning session, you effectively have only one window of quota.
+**You don’t need Xcode to install a prebuilt app.** If this repository’s **Releases** page lists a notarized app for your Mac, download it, unzip it and drag `5hSmoo.app` into Applications. Double-click to open it. `Source code (zip)` is not the app.
 
-### How 5hSmoo solves it
-5hSmoo lets you schedule automated, lightweight "openings". It runs in the background and sends a tiny request (`Reply with OK.`) ahead of your work session (e.g., at **05:00** in the morning) to pre-trigger the 5-hour window.
+<details>
+<summary>What if only source code is available?</summary>
 
-See the difference:
+1. Download and unzip the source. You only need [Apple’s Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools) with Swift 6 or newer to build it, not the full Xcode app. If needed, run `xcode-select --install` in Terminal.
+2. In Terminal, type `cd` followed by a space, drag in the folder containing `Package.swift`, press Return and run `bash scripts/build_app.sh`.
+3. Drag the resulting `out/5hSmoo.app` into Applications and double-click it.
 
-| Strategy | Morning Session (09:00 – 12:00) Experience | Available Quota in Prime Hours |
-| :--- | :--- | :--- |
-| **No Early Opening** (Default) | The window starts at 09:00. You run out at 11:30 and **must wait until 14:00** for a reset. | 1 window of quota (Interrupted) |
-| **05:00 Early Opening** (5hSmoo) | At 09:00, 4 hours of the morning window have elapsed. You use the remaining quota, and **it resets smoothly at 10:00** to carry you through the session. | **2 windows of quota** (Uninterrupted) |
+Or give your agent the repository URL: “Install 5hSmoo. Prefer a notarized app; if only source is available, ask before building. Leave my schedule and automatic sending settings alone.”
 
-> **Note:** 5hSmoo **does not increase your total quota limit**. It simply shifts the reset times, transferring your mandatory idle waiting periods to hours when you are asleep or not working. If you are a light user who never hits limits, you don't need this tool.
+</details>
 
----
+## Set your schedule
 
-## Getting Started
+1. Sign in to Codex with your personal ChatGPT Plus account. Click the 5hSmoo menu-bar icon → **Settings → Plan** and choose **Default plan**. Its daily openings are **05:00, 10:00, 15:00 and 20:00**.
+2. Drag across **Work** to mark your busy hours. Click empty space on **Openings** to add a time, or drag a label to move it. Schedule the opening five hours before the reset you want.
+3. Turn on **Automatic opening** in **Overview** and leave the app running and your Mac awake at the scheduled time. In the example below, only **20:00** is marked **Open + continue**: select that action on the time label and enable **Allow continuation at opening** in Overview. The other three times only open a window.
 
-### 1. Build from Source (Recommended)
-This utility is written natively for macOS and verified on Apple Silicon (macOS 15+). You will need Xcode 16+ (which includes the Swift 6+ toolchain) and Python 3.
+<img src="Resources/Brand/Plan-preview.png" width="720" alt="Plan view: 05:00, 10:00 and 15:00 only open a window. The purple 20:00 label also resumes work. The chart below shows usage across the day.">
 
-```bash
-# 1. Clone the repository
-git clone https://github.com/heyuan/5hSmoo.git
-cd 5hSmoo
+<details>
+<summary>Plan with an agent</summary>
 
-# 2. Build and assemble the app bundle
-bash scripts/build_app.sh
+Get the path to `smoo` from **Settings → More → Copy CLI path**. Ask: “Design a schedule around my work hours and recent usage. Show me the plan and wait for my approval before saving it.”
 
-# 3. Launch the app
-open out/5hSmoo.app
-```
-Once built, the app will run natively in your macOS menu bar. You can drag `out/5hSmoo.app` to your `/Applications` folder for daily use.
+**Example preview:** `smoo plan preview --open 05:00,10:00,15:00,20:00 --json` previews those four example times without saving anything. Substitute your own times.
 
-### 2. Prompt for your AI Agent (If you prefer to automate)
-Copy and paste this prompt to your development agent (Cursor, Windsurf, Devin, or local copilot) to handle the setup:
+</details>
 
-> Please help me build and run 5hSmoo from this repository:
-> 1. Verify that the current platform is macOS.
-> 2. Run `bash scripts/build_app.sh` at the project root.
-> 3. Once built, launch the application by running `open out/5hSmoo.app`.
-> 4. Report back when done. Do not alter my system security settings, my schedule, or enable automatic openings/continuation without asking.
+## TODO
 
----
-
-## Configuring Your Schedule
-
-Once running, click the menu-bar icon → **Settings** to open the main window:
-
-1. **Pick a Plan**: In the **Plan** tab, we provide a **Default Plan** tailored for standard working hours. Click the "..." button next to the plan name and select **Reset default plan** to apply it instantly.
-   * **Openings**: `05:00`, `10:00`, `15:00`, `20:00`
-   * **Work Hours**: `08:00–12:00`, `13:00–18:00`, `18:00–23:00`
-2. **Fine-tuning**:
-   * Drag your mouse across the **Work** row to highlight your busy periods.
-   * Click any empty space on the **Openings** row to add an opening time; drag the labels to adjust them.
-   * **Golden Rule**: *To get a refresh at time X, count back 5 hours and schedule an opening at X-5.*
-3. **Open + Continue (Optional)**:
-   Click any scheduled opening label to toggle its action. The default is "Open only". If you want the app to prioritize resuming tasks that were paused due to quota exhaustion at a specific time, choose "Open + continue" (typically best for the last window before you stop working, e.g., 20:00).
-4. **Go Live**:
-   Go back to the **Overview** tab and switch on **Automatic opening**.
-
-<img src="Resources/Brand/Plan-preview.png" width="720" alt="5hSmoo Schedule Configuration Interface">
-
-*(Note: All schedule and usage data shown in the screenshot are synthetic examples.)*
-
-### 🤖 Let Your Agent Optimize Your Plan
-5hSmoo includes a complete CLI. Copy its executable path by choosing **Settings → More → Copy CLI path**, then let your agent analyze your usage history and design a custom plan:
-
-> My 5hSmoo CLI path is `/path/to/smoo`. Analyze my recent usage by running `smoo usage --weeks 4`, then design a custom schedule. Run `smoo plan preview --open 05:00,10:00,15:00,20:00 --json` to show me a preview first, and wait for my confirmation before applying.
-
----
-
-## Privacy & Security
-
-* **100% Local**: All your usage statistics and plan configurations are stored locally at `~/Library/Application Support/QuotaWindowScheduler/`. No external server uploads ever.
-* **Minimal Footprint**: Openings send a bare-minimum `Reply with OK.` request.
-* **Zero Intrusion**: 5hSmoo does not alter your proxies, read conversation messages (it only reads conversation metadata from the local app-server), or touch system credentials or sleep settings.
-* See [PRIVACY.md](PRIVACY.md) for more details.
-
----
-
-## Roadmap & TODO
-
-- [ ] Support Windows and other OS platforms
-- [ ] Add compatibility for more subscription services with five-hour quota models
-- [ ] Improve smooth scheduling algorithms for complex time zones and sleep states
-
----
-
-## Feedback & Contributing
-
-* **Found a Bug?** Please file an issue directly under [GitHub Issues](https://github.com/heyuan/5hSmoo/issues).
-* **Sensitive Disclosures?** If you need to report something privately, email us at [lhyfst@gmail.com](mailto:lhyfst@gmail.com).
-* Check out [CONTRIBUTING.md](CONTRIBUTING.md) to get involved. Thank you for your support!
+- [ ] Support Windows, Linux and other operating systems.
+- [ ] Add support for five-hour sessions on [Claude Pro / Max (Claude Code)](https://support.claude.com/en/articles/11647753) and eligible models on [MiniMax M Plan Go / Explore / Build](https://platform.minimax.io/docs/m-plan/usage-rules).
+- [ ] Track rolling five-hour usage on [GLM Coding Plan Lite / Pro / Max](https://docs.z.ai/devpack/overview) and [Kimi Code (Kimi Plus and above)](https://www.kimi.com/code/docs/en/kimi-code/membership.html).

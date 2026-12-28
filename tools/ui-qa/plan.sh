@@ -8,7 +8,7 @@ root="$(pwd -P)"
 work="$root/.build/ui-qa"
 mkdir -p "$work"
 run="$(mktemp -d "$work/run.XXXXXX")"
-mkdir "$run/home" "$run/qws" "$run/codex"
+mkdir "$run/home" "$run/smoo" "$run/codex"
 fake="$root/tools/fake-codex/codex"
 [[ -x "$fake" && ! -L "$fake" ]] || { echo 'Missing bundled fake Codex' >&2; exit 1; }
 
@@ -20,6 +20,6 @@ xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" -I "$bin/M
   "$root/tools/ui-qa/PlanCheck.swift" "@$bin/QWSApp.product/Objects.LinkFileList" -o "$run/plan-check"
 
 # No inherited credentials, runtime overrides, or real configuration. The harness also checks these paths.
-env -i PATH=/usr/bin:/bin HOME="$run/home" QWS_HOME="$run/qws" CODEX_HOME="$run/codex" \
+env -i PATH=/usr/bin:/bin HOME="$run/home" QWS_HOME="$run/smoo" CODEX_HOME="$run/codex" \
   QWS_LANG=en QWS_CODEX="$fake" QWS_REQUIRE_FAKE=1 QWS_FAKE_LOG="$run/fake.log" QWS_FAKE_STATE="$run/fake.json" \
   "$run/plan-check" "$run"
