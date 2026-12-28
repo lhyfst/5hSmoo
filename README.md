@@ -1,80 +1,85 @@
-# ![5hSmoo 图标](Resources/Brand/AppIcon-40.png) 5hSmoo · [EN](README.en.md "English")
+# ![](Resources/Brand/AppIcon-40.png "5h = five hours; Smoo = smoother") 5hSmoo [![Read in Simplified Chinese](Resources/Brand/Language-switch.svg)](README_zh.md "简体中文")
 
-*A smoother way to work with Codex’s five-hour limit.*
+A smoother way to work with Codex’s five-hour limit. · v0.4.1 · [MIT](LICENSE)
 
-ChatGPT Plus 有五小时额度限制。**5hSmoo** 通过提前开启 Codex 的额度窗口，尽量把刷新点安排在工作时段中间，让你在同一段工作时间里用到前后两轮五小时额度。额度恢复后，它还能在你指定的开窗时刻自动续跑因额度不足而中断的任务。
+Codex on ChatGPT Plus has a five-hour usage limit. 5hSmoo is a Mac menu-bar app that opens a window early so the reset can fall in the middle of your work session. You can use what’s left in the first window, then draw on the next. If a task hits the limit, the app can resume it at a scheduled opening once quota is available again.
 
-*5h 指五小时，Smoo 取自 smoother。* · [MIT](LICENSE)
+## How it works
 
-## 工作原理
+After a window ends, [the next request that counts toward your quota](https://help.openai.com/en/articles/20001516) starts a new five-hour timer. 5hSmoo sends that small request at the time you choose.
 
-上一窗结束后，[第一条计入额度的请求](https://help.openai.com/en/articles/20001516)才开始下一轮五小时计时。如果你 **08:00–12:00** 工作，08:00 开工才发第一条请求，额度要到 13:00 才刷新。让 5hSmoo 在 **05:00** 先发一条小请求，刷新点就落在 **10:00**：上午前两小时用第一窗的余量，后两小时用新一窗。每窗和每周的上限都不变。
+![A 05:00 opening resets at 10:00. During an 08:00–12:00 work session, the first two hours use the remaining quota and the last two use fresh quota.](Resources/Brand/Window-timing-en.svg)
 
-![05:00 开窗，10:00 刷新。08:00–10:00 用第一窗剩余额度，10:00–12:00 用第二窗额度。](Resources/Brand/Window-timing.svg)
+For an **08:00–12:00** session, an 08:00 opening resets at 13:00, after you finish. A **05:00 opening resets at 10:00**, halfway through your morning. The timing changes; the five-hour and weekly limits do not.
 
-## 安装
+## Install on macOS
 
-### 从安装包安装
+**From an app package:** Open [Releases](https://github.com/lhyfst/5hSmoo/releases). If a notarized app ZIP is listed for your Mac, unzip it, drag `5hSmoo.app` into Applications and open it. No Xcode needed. If you see only `Source code (zip)`, use the source instructions below.
 
-打开 [GitHub Releases](https://github.com/lhyfst/5hSmoo/releases)。如果有适合你 Mac 的已公证 App 压缩包，下载并解压，把 `5hSmoo.app` 拖进「应用程序」，双击打开。**不需要 Xcode。** 如果只有 `Source code (zip)`，请按下面的源码方式安装。
+<details>
+<summary>Build v0.4.1 from source</summary>
 
-### 从源码安装
-
-需要带 Swift 6 或更新版本的 Apple 命令行工具，不必安装完整 Xcode。如果还没装，在终端运行 `xcode-select --install`。安装完成后运行：
+Use Apple’s Command Line Tools with Swift 6 or newer; you don’t need the full Xcode app. If the tools aren’t installed, run `xcode-select --install` first. Then run:
 
 ```sh
-git clone https://github.com/lhyfst/5hSmoo
+git clone --branch v0.4.1 https://github.com/lhyfst/5hSmoo
 cd 5hSmoo
 bash scripts/build_app.sh
 ```
 
-把生成的 `out/5hSmoo.app` 拖进「应用程序」并打开。
+Drag `out/5hSmoo.app` into Applications and double-click it. Its icon appears in the menu bar.
 
-### 让 Agent 安装
+</details>
 
-复制下面这段发给你的 Agent：
+<details>
+<summary>Have an agent install it · copy prompt</summary>
 
 ```text
-帮我在这台 Mac 上安装 5hSmoo：https://github.com/lhyfst/5hSmoo
-优先用 Releases 中适合本机的已公证 App，核对签名、公证和校验值后再安装。
-如果只有源码，先问我是否本机编译；我同意后，请完成构建和安装。
-安装到 ~/Applications 并打开。替换已有版本前先问我，不改动我的计划或自动发送设置。
-最后告诉我安装位置和版本。
+Install 5hSmoo v0.4.1 on this Mac: https://github.com/lhyfst/5hSmoo
+Prefer the notarized app for my Mac from Releases.
+Verify its checksum, signing identity and notarization before installing.
+If only source is available, ask before building that tag.
+Install to ~/Applications and open it. Ask before replacing an existing copy.
+Leave my schedule and automatic sending settings alone. Report the path and version.
 ```
 
-## 设置每日计划
+</details>
 
-用个人 ChatGPT Plus 账号登录 Codex，然后点菜单栏里的 **5hSmoo → 设置 → 计划**。
+## Set your schedule
 
-1. **先定工作时段。** 在「工作」行拖出你集中使用 Codex 的时间。比如上午 08:00–12:00，下午 13:00–18:00。
-2. **再选刷新点。** 问自己：「我希望几点拿到新一轮额度？」上午可以选 10:00，下午可以选 15:00。
-3. **最后填开窗时间。** 从每个刷新点往前推五小时，在「开窗」行点空白处添加时间，或拖动已有标签。**这里填开窗时间，不是刷新时间。**
+Sign in to Codex with your personal ChatGPT Plus account. In the menu bar, open **5hSmoo → Settings → Plan**.
 
-| 我的工作时段 | 我想几点刷新 | 在「开窗」行填 |
-| --- | --- | --- |
+1. **Mark your work hours.** Drag across the **Work** row to mark when you use Codex most.
+2. **Choose when you want fresh quota.** Pick a time inside each work period, not after it ends.
+3. **Count back five hours.** Click the **Openings** row to add that earlier time, or drag a label to move it. Turn on **Automatic opening** in **Overview** and leave the app running and your Mac awake at opening time.
+
+| Work hours | Desired reset | Opening to enter |
+| :--- | :--- | :--- |
 | 08:00–12:00 | 10:00 | **05:00** |
 | 13:00–18:00 | 15:00 | **10:00** |
 | 18:00–23:00 | 20:00 | **15:00** |
 
-排好后，到「概览」开启「自动开窗」，让 App 保持运行、Mac 在开窗时保持唤醒。下图还安排了 **20:00 开窗＋继续**：点 20:00 标签选择这个动作，再在「概览」开启「开窗时可自动继续」。这样任务可以在晚上八点续跑，不用等到这窗结束。其他三个时点只开窗。
+**Resume in the evening:** the plan below adds a fourth opening at **20:00**. Select that time, choose **Open + continue**, and enable **Allow continuation at opening** in Overview. Only the purple opening can resume an interrupted task; the other three just open windows.
 
-![计划页：只有 20:00 的紫色标签会续跑任务。下方曲线显示一整天的用量强度。](Resources/Brand/Plan-evening-zh.png)
+![Plan view with a single purple Open + continue marker at 20:00 and a usage curve across the day.](Resources/Brand/Plan-evening-en.png)
 
-### 让 Agent 帮你排计划
-
-复制下面这段即可，不用自己找命令行路径：
+<details>
+<summary>Have an agent set my schedule · copy prompt</summary>
 
 ```text
-帮我设置这台 Mac 上的 5hSmoo 每日计划：https://github.com/lhyfst/5hSmoo
-请自己找到已安装的 5hSmoo.app，使用包内的 Contents/Resources/bin/smoo。
-先读取当前方案和近期用量。如果还不清楚我的工作时段，只问我工作时间。
-把目标刷新点放在每段工作时间中间，往前推五小时安排开窗。
-先预览，列出「工作时段 → 刷新点 → 开窗时间」，并标明哪些时点会续跑。
-我确认后就按预览保存，再读回方案核对。不要替我新增自动开窗或续跑授权。
+Set up my daily 5hSmoo schedule: https://github.com/lhyfst/5hSmoo
+Find the installed 5hSmoo.app and use its Contents/Resources/bin/smoo.
+Read my plan and recent usage. Ask for my work hours only if they’re unclear.
+Aim for a reset in the middle of each work period. Open five hours earlier.
+Preview my work hours, resets, openings and any continuation marks.
+Wait for my approval, then save the preview and read the plan back to verify it.
+Don’t enable automatic sending or add continuation marks for me.
 ```
+
+</details>
 
 ## TODO
 
-- [ ] 支持 Windows、Linux 等更多操作系统。
-- [ ] 适配 [Claude Pro / Max（Claude Code）](https://support.claude.com/en/articles/11647753) 和 [MiniMax M Plan Go / Explore / Build](https://platform.minimax.cn/docs/m-plan/usage-rules) 适用模型的五小时会话窗口。
-- [ ] 支持 [GLM Coding Plan Lite / Pro / Max](https://docs.bigmodel.cn/cn/coding-plan/overview)、[Kimi Code（Kimi Plus 及以上）](https://www.kimi.com/zh-cn/help/kimi-code/benefits) 的滚动五小时额度统计。
+- [ ] Support Windows and Linux.
+- [ ] Support five-hour sessions on [Claude Pro / Max (Claude Code)](https://support.claude.com/en/articles/11647753) and eligible models on [MiniMax M Plan Go / Explore / Build](https://platform.minimax.io/docs/m-plan/usage-rules).
+- [ ] Track rolling five-hour usage on [GLM Coding Plan Lite / Pro / Max](https://docs.z.ai/devpack/overview) and [Kimi Code (Kimi Plus and above)](https://www.kimi.com/code/docs/en/kimi-code/membership.html).

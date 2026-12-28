@@ -35,19 +35,21 @@ jobs:
           PY
       - name: Unit tests
         run: CODEX_HOME="$RUNNER_TEMP/codex-test" QWS_HOME="$RUNNER_TEMP/smoo-test" swift test
-      - name: Check distribution fails closed without identity (no upload)
-        run: |
-          bash -n scripts/build_app.sh && bash -n scripts/release_macos.sh
-          export SMOO_RELEASE_DIR="$RUNNER_TEMP/no-release"
-          env -u SMOO_SIGN_IDENTITY -u SMOO_TEAM_ID -u SMOO_NOTARY_PROFILE scripts/release_macos.sh --help
-          if env -u SMOO_SIGN_IDENTITY -u SMOO_TEAM_ID -u SMOO_NOTARY_PROFILE scripts/release_macos.sh --notarize 0.4.0; then exit 1; fi
-          test ! -e "$SMOO_RELEASE_DIR"
-          if SMOO_GITHUB_REPOSITORY='bad&owner/5hSmoo' scripts/build_app.sh; then exit 1; fi
       - name: Build and package release and debug (app + smoo CLI)
         run: |
           SMOO_GITHUB_REPOSITORY=smoo-ci-fixture/5hSmoo scripts/build_app.sh
           printf '%s\n' '{"repository":{"fork":false}}' > "$RUNNER_TEMP/test-event.json"
           GITHUB_ACTIONS=true GITHUB_EVENT_NAME=push GITHUB_REPOSITORY=smoo-ci-fixture/5hSmoo GITHUB_EVENT_PATH="$RUNNER_TEMP/test-event.json" scripts/build_app.sh debug
+      - name: Check distribution fails closed without identity (no upload)
+        run: |
+          bash -n scripts/build_app.sh && bash -n scripts/release_macos.sh
+          export SMOO_RELEASE_DIR="$RUNNER_TEMP/no-release"
+          version="$(plutil -extract CFBundleShortVersionString raw -o - out/5hSmoo.app/Contents/Info.plist)"
+          env -u SMOO_SIGN_IDENTITY -u SMOO_TEAM_ID -u SMOO_NOTARY_PROFILE scripts/release_macos.sh --help
+          if env -u SMOO_SIGN_IDENTITY -u SMOO_TEAM_ID -u SMOO_NOTARY_PROFILE scripts/release_macos.sh --notarize "$version" 2> "$RUNNER_TEMP/no-identity.log"; then exit 1; fi
+          grep -Fx 'release: set SMOO_TEAM_ID to your authorized 10-character Apple Team ID' "$RUNNER_TEMP/no-identity.log"
+          test ! -e "$SMOO_RELEASE_DIR"
+          if SMOO_GITHUB_REPOSITORY='bad&owner/5hSmoo' scripts/build_app.sh; then exit 1; fi
       - name: Forks and PRs from forks get no inferred source link
         run: |
           export GITHUB_ACTIONS=true GITHUB_REPOSITORY=smoo-ci-fixture/5hSmoo GITHUB_EVENT_PATH="$RUNNER_TEMP/fork-event.json"
