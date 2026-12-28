@@ -4,7 +4,7 @@ import Foundation
 /// `marketing` follows Apple's three-number rule for CFBundleShortVersionString; a pre-release label lives in
 /// `prerelease` (and in the Git tag / release notes), never in the bundle's short version.
 public enum QWSVersion {
-    public static let marketing = "0.4.1"
+    public static let marketing = "0.4.2"
     public static let prerelease = ""
 
     /// Shown in the app and by `smoo --version`.
