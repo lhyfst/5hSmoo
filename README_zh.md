@@ -1,16 +1,16 @@
 # [<img src="Resources/Brand/AppIcon.svg" width="40" height="40" alt="5hSmoo 图标">](Resources/Brand/AppIcon-1024.png "查看大图 · 5h 指五小时，Smoo 取自 smoother") 5hSmoo [![切换到英文](Resources/Brand/Language-switch.svg)](README.md "English")
 
-A smoother way to work with Codex’s five-hour limit. · [CLI 命令手册](CLI.md) · [MIT](LICENSE)
+A *smoother* way to work with Codex’s *five-hour* limit. · [CLI 命令手册](CLI.md) · [MIT](LICENSE)
 
-ChatGPT Plus 有五小时额度限制。5hSmoo 帮你提前开启 Codex 的 **5h 额度窗口**（开窗），尽量把刷新点安排在工作时段中间，让你在同一段工作时间里用到前后两窗的额度。额度恢复后，它也能在你指定的开窗时刻自动续跑因限额中断的任务。
+ChatGPT Plus 有五小时额度限制。5hSmoo 帮你提前开启 Codex 的 **5h 额度窗口**，尽量让额度在工作中途刷新。如果任务因限额中断，额度恢复后也可以在你选定的开窗时刻自动续跑。
 
 ## 工作原理
 
-上一窗结束后，[第一条计入额度的请求](https://help.openai.com/en/articles/20001516)才会启动下一轮五小时计时。5hSmoo 在你选定的时间发一条小请求，提前开始计时。
+到了你设定的开窗时间，如果没有窗口在计时，5hSmoo 就向 Codex 发一条小请求。Codex 从[第一条计入额度的请求](https://help.openai.com/en/articles/20001516)开始计时，五小时后刷新。
+
+假设你 **08:00–12:00** 集中工作。08:00 开工才发第一条请求，要到 13:00 才刷新。**改在 05:00 开窗，10:00 就能刷新**：上午前两小时用第一窗的余量，后两小时用新一窗的额度。
 
 ![05:00 开窗，10:00 刷新。在 08:00–12:00 的工作时段里，前两小时用第一窗余量，后两小时用第二窗额度。](Resources/Brand/Window-timing.svg)
-
-假设你 **08:00–12:00** 集中工作。08:00 开工才开窗，要到 13:00 才刷新；**05:00 提前开窗，10:00 就能换到新一窗**，正好是上午工作的中点。
 
 ## 安装
 

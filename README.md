@@ -1,16 +1,16 @@
 # [<img src="Resources/Brand/AppIcon.svg" width="40" height="40" alt="5hSmoo logo">](Resources/Brand/AppIcon-1024.png "Full-size logo · 5h = five hours; Smoo = smoother") 5hSmoo [![Read in Simplified Chinese](Resources/Brand/Language-switch.svg)](README_zh.md "简体中文")
 
-A smoother way to work with Codex’s five-hour limit. · [CLI reference](CLI.md) · [MIT](LICENSE)
+A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference](CLI.md) · [MIT](LICENSE)
 
-Codex on ChatGPT Plus has a five-hour usage limit. 5hSmoo opens a **five-hour quota window** early so the reset can fall in the middle of your work session. You can use what’s left in the first window, then draw on the next. If a task hits the limit, 5hSmoo can resume it at a scheduled opening once quota is available again.
+Codex on ChatGPT Plus has a **five-hour quota window**. 5hSmoo opens it early so the reset can fall midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
 
 ## How it works
 
-After a window ends, [the next request that counts toward your quota](https://help.openai.com/en/articles/20001516) starts a new five-hour timer. 5hSmoo sends that small request at the time you choose.
+You choose when to open a window. If no window is active at that time, 5hSmoo sends a small request to Codex. [That first counted request](https://help.openai.com/en/articles/20001516) starts the five-hour clock.
+
+Suppose you work **08:00–12:00**. If your first request is at 08:00, the reset comes at 13:00, after you finish. **Open at 05:00 instead, and the reset falls at 10:00.** You can use the first window’s remaining quota before 10:00 and fresh quota for the rest of the morning.
 
 ![A 05:00 opening resets at 10:00. During an 08:00–12:00 work session, the first two hours use the remaining quota and the last two use fresh quota.](Resources/Brand/Window-timing-en.svg)
-
-For an **08:00–12:00** session, an 08:00 opening resets at 13:00, after you finish. A **05:00 opening resets at 10:00**, halfway through your morning.
 
 ## Install
 
