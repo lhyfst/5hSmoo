@@ -1,0 +1,423 @@
+import Foundation
+import QWSCore
+
+/// Read-only access to the account's limits (injectable for tests).
+public protocol QuotaReader: Sendable {
+    /// `count` reads, `interval` seconds apart.
+    func read(count: Int, interval: TimeInterval) throws -> [CodexStatus]
+}
+
+public struct LiveQuotaReader: QuotaReader {
+    public var runtime: CodexRuntime
+    public var salt: String
+    public var clientVersion: String
+
+    public init(runtime: CodexRuntime, salt: String, clientVersion: String) {
+        self.runtime = runtime
+        self.salt = salt
+        self.clientVersion = clientVersion
+    }
+
+    public func read(count: Int, interval: TimeInterval) throws -> [CodexStatus] {
+        try CodexStatusReader.readSeries(runtime: runtime, salt: salt, clientVersion: clientVersion, count: count, interval: interval)
+    }
+}
+
+public struct PreflightCheck: Equatable, Sendable {
+    public var id: String
+    public var ok: Bool
+    public var message: String
+}
+
+public struct AnchorPreflight: Sendable {
+    public var checks: [PreflightCheck] = []
+    public var window: ShortWindowView?
+    public var decision: Reason?
+    public var command: [String] = []
+
+    public var passed: Bool { !checks.isEmpty && checks.allSatisfy(\.ok) }
+    public var firstFailure: PreflightCheck? { checks.first { !$0.ok } }
+}
+
+public enum AnchorRunResult: Sendable {
+    case skipped(Reason, AnchorPreflight?)
+    case dryRun(AnchorPreflight)
+    case attempted(AnchorAttempt, AnchorPreflight)
+
+    public var attempt: AnchorAttempt? {
+        if case .attempted(let a, _) = self { return a }
+        return nil
+    }
+
+    public var reason: Reason {
+        switch self {
+        case .skipped(let r, _): return r
+        case .dryRun(let p): return p.decision ?? Reason("executor.dry_run", tr("预检通过（未发送）", "All checks passed (nothing sent)"))
+        case .attempted(let a, _): return Reason("executor.\(a.status.rawValue)", AnchorText.statusText(a))
+        }
+    }
+}
+
+public enum AnchorText {
+    /// `HH:mm` today, otherwise `M-d HH:mm`.
+    public static func clock(_ d: Date, calendar: Calendar, now: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.timeZone = calendar.timeZone
+        f.dateFormat = calendar.isDate(d, inSameDayAs: now) ? "HH:mm" : "M-d HH:mm"
+        return f.string(from: d)
+    }
+
+    public static func statusText(_ a: AnchorAttempt, calendar: Calendar = .current) -> String {
+        let f = DateFormatter()
+        f.timeZone = calendar.timeZone
+        f.dateFormat = "HH:mm"
+        let at = f.string(from: a.startedAt)
+        let resets = a.resetsAt.map { f.string(from: $0) }
+        switch a.status {
+        case .sending: return tr("\(at) 正在开窗…", "\(at) opening…")
+        case .confirmed: return tr("\(at) 软件开窗，已确认", "\(at) opened by the app, confirmed") + (resets.map { tr("，\($0) 刷新", ", refreshes \($0)") } ?? "")
+        case .preempted: return tr("\(at) 发送时窗口已被别处开启", "\(at) the window had already been opened elsewhere") + (resets.map { tr("，\($0) 刷新", ", refreshes \($0)") } ?? "")
+        case .notCounted: return tr("\(at) 请求已发送，但窗口没有开始计时（可能没有计入订阅额度）", "\(at) sent, but the window did not start (it may not count toward the subscription)")
+        case .failed: return tr("\(at) 开窗失败", "\(at) opening failed") + (a.usageLimitHint ? tr("（提示额度受限）", " (usage limit mentioned)") : "")
+        case .unverified: return tr("\(at) 已发送，暂未确认窗口是否开启", "\(at) sent, not yet confirmed whether the window started") + (a.note == "account_changed" ? tr("（回读时账号已变化）", " (the account changed during read-back)") : tr("；不会自动重发", "; it will not be re-sent"))
+        case .abandoned: return tr("\(at) 开窗中断（进程未完成）", "\(at) opening interrupted (process did not finish)")
+        }
+    }
+}
+
+/// Sends one minimal request only when the short window is confirmed idle and every gate passes,
+/// then verifies from read-back whether the window really started. Never re-sends within one run.
+public final class AnchorExecutor: @unchecked Sendable {
+    public struct Timing: Sendable {
+        /// Spacing of the two pre-send reads (confirms the floating, i.e. idle, state).
+        public var confirmInterval: TimeInterval = 25
+        /// Waits before each read-back after sending.
+        public var verifyDelays: [TimeInterval] = [12, 25, 40]
+        /// How far the observed anchor may be from our send interval and still count as ours.
+        public var tolerance: TimeInterval = 180
+        public var sendTimeout: TimeInterval = 150
+
+        public init() {}
+    }
+
+    let store: ConfigStore
+    let reader: QuotaReader
+    let sender: AnchorSender
+    let continuationGateway: ThreadGateway?
+    let timing: Timing
+    let now: @Sendable () -> Date
+    let sleep: @Sendable (TimeInterval) -> Void
+
+    public init(store: ConfigStore, reader: QuotaReader, sender: AnchorSender, continuationGateway: ThreadGateway? = nil, timing: Timing = Timing(),
+                now: @escaping @Sendable () -> Date = { Date() },
+                sleep: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
+        self.store = store
+        self.reader = reader
+        self.sender = sender
+        self.continuationGateway = continuationGateway
+        self.timing = timing
+        self.now = now
+        self.sleep = sleep
+    }
+
+    /// Builds the production executor: discovered Codex runtime, empty sandbox directory, official-route sender.
+    public static func live(store: ConfigStore, clientVersion: String) throws -> AnchorExecutor {
+        let config = try store.load()
+        guard let runtime = CodexRuntimeLocator.candidates(configured: config.codexPath).first else {
+            throw AppServerError.launchFailed(tr("未找到可用的 Codex 运行时", "No usable Codex runtime found"))
+        }
+        let sandbox = try store.anchorSandboxDirectory()
+        let salt = try store.installSalt()
+        return AnchorExecutor(store: store,
+                              reader: LiveQuotaReader(runtime: runtime, salt: salt, clientVersion: clientVersion),
+                              sender: CodexExecSender(executable: runtime.path, workingDirectory: sandbox.path, model: config.anchorModel),
+                              continuationGateway: LiveThreadGateway(runtime: runtime, clientVersion: clientVersion))
+    }
+
+    /// Runs once and records the outcome in the debugging log.
+    public func run(trigger: AnchorTrigger, dryRun: Bool = false) -> AnchorRunResult {
+        let result = runOnce(trigger: trigger, dryRun: dryRun)
+        let who = trigger == .manual ? "手动" : "自动"
+        switch result {
+        case .attempted(let a, _):
+            store.log("anchor", "anchor.\(a.status.rawValue)", "\(who)开窗：\(AnchorText.statusText(a))（exit \(a.exit ?? "?")）")
+        case .dryRun:
+            store.log("anchor", "anchor.dry_run", "\(who)预检通过（未发送）")
+        case .skipped(let r, _):
+            store.log("anchor", r.code, "\(who)开窗未发送：\(r.message)")
+        }
+        return result
+    }
+
+    private func runOnce(trigger: AnchorTrigger, dryRun: Bool) -> AnchorRunResult {
+        var config: AppConfig
+        do { config = try store.load() } catch {
+            return .skipped(Reason("executor.config", "\(error)"), nil)
+        }
+        if trigger == .scheduled {
+            // The same rule gate the status, menu and CLI show (pause, today-pause, consent and rule version,
+            // plan targets, strategy). Only target strategies send in the background.
+            if let block = SendGate.ruleBlock(config: config, now: now(), ledgerCorrupt: false) {
+                return .skipped(block.code == "engine.automation_off"
+                                ? Reason("executor.consent_off", block.message)
+                                : (block.code == "engine.no_targets" ? Reason("executor.no_targets", block.message)
+                                   : (block.code == "engine.strategy_not_allowed" ? Reason("executor.strategy_not_allowed", block.message) : block)), nil)
+            }
+        }
+        guard let lock = store.tryAcquireExecutorLock() else {
+            return .skipped(Reason("executor.busy", tr("另一个开窗流程正在进行", "Another opening is in progress")), nil)
+        }
+        defer { lock.release() }
+
+        // The ledger is the only memory of what was already sent: if it cannot be read, nothing is sent.
+        let ledger: AnchorLedger
+        do {
+            try store.updateAnchorLedger { AnchorPolicy.expireStale(&$0, now: self.now()) }
+            ledger = try store.loadAnchorLedgerChecked()
+        } catch {
+            return .skipped(Reason("executor.ledger_corrupt", "\(error)"), nil)
+        }
+        let windowLength: TimeInterval = 300 * 60
+        // Global guard first (in flight, total cap over every identity); per-identity rules once the reads say who.
+        if let block = AnchorPolicy.globalBlockReason(ledger, now: now(), windowLength: windowLength) {
+            return .skipped(block, nil)
+        }
+
+        // 1. Two pre-send reads.
+        var preflight = AnchorPreflight(command: sender.commandLine)
+        let pre: [CodexStatus]
+        do {
+            pre = try reader.read(count: 2, interval: timing.confirmInterval)
+        } catch {
+            return .skipped(Reason("executor.read_failed", tr("读取额度失败（\(AppServerError.code(of: error))）", "Reading the quota failed (\(AppServerError.code(of: error)))")), nil)
+        }
+        record(pre, config: config)
+        guard let latest = pre.last else { return .skipped(Reason("executor.read_failed", tr("没有读数", "No reading")), nil) }
+        let previous = pre.count > 1 ? pre[pre.count - 2].reading : nil
+        let view = WindowClassifier.classify(latest: latest.reading, previous: previous)
+        preflight.window = view
+
+        func check(_ id: String, _ ok: Bool, _ message: String) { preflight.checks.append(PreflightCheck(id: id, ok: ok, message: message)) }
+        // Every read of the pair must pass on its own (review 12-26 v3: a bad first read was masked by a good second
+        // one). Account type, pool, window length, weekly period, usage permission and window state per read.
+        for (i, status) in pre.enumerated() {
+            let type = status.account.type ?? status.reading.accountType
+            for c in QuotaEvidence.checks(reading: status.reading, accountType: type, now: status.reading.readAt,
+                                          minWeeklyRemaining: config.safety.minWeeklyRemainingPercent) where !c.ok || i == pre.count - 1 {
+                check(c.id, c.ok, pre.count > 1 && i < pre.count - 1 ? tr("第一次读数：", "First read: ") + c.message : c.message)
+            }
+            // An idle pair must be idle in both reads: used > 0 in the first read is not "continuously idle".
+            if i < pre.count - 1, let short = status.reading.short, short.usedPercent > 0,
+               WindowClassifier.classify(latest: latest.reading, previous: status.reading).phase == .unanchored {
+                check("window_idle", false, tr("第一次读数已有用量，两次读数不能证明窗口连续空闲", "The first read shows usage; the pair does not prove a continuously idle window"))
+            }
+            if let short = status.reading.short, !(0...100).contains(short.usedPercent) {
+                check("window_state", false, tr("读数中的用量百分比超出范围", "A usage percentage in the reading is out of range"))
+            }
+            if let weekly = status.reading.weekly, !(0...100).contains(weekly.usedPercent) {
+                check("weekly_invalid", false, tr("周额度百分比超出范围", "The weekly percentage is out of range"))
+            }
+            if trigger == .scheduled, !SendGate.supportedPlans.contains(status.reading.planType?.lowercased() ?? "") {
+                check("plan", false, tr("后台开窗仅支持个人 Plus 账号", "Background opening requires a personal Plus account"))
+            }
+        }
+        if Set(pre.map { $0.reading.pool ?? "codex" }).count > 1 {
+            check("pool", false, tr("两次读数来自不同额度池", "The two reads come from different quota pools"))
+        }
+        // Identity must be checkable: both reads carry the same (hashed) account id. Which account may send is a
+        // machine rule now (no long-term binding); identity only links records and catches a switch mid-run.
+        let tags = pre.map(\.reading.accountTag)
+        if tags.contains(where: { $0 == nil }) {
+            check("same_account", false, tr("后端没有返回账号标识，无法核对是同一账号", "The service returned no account id; cannot check it is the same account"))
+        } else {
+            check("same_account", Set(tags).count == 1, Set(tags).count == 1 ? tr("两次读数为同一账号", "Both reads are the same account") : tr("两次读数账号不一致", "The two reads are different accounts"))
+        }
+        let currentTag = tags.last ?? nil
+        if trigger == .scheduled {
+            let plan = latest.reading.planType?.lowercased()
+            let ok = plan.map(SendGate.supportedPlans.contains) ?? false
+            check("plan", ok, ok ? tr("个人 Plus 账号", "Personal Plus account")
+                  : tr("首发版只为个人 Plus 账号自动开窗（当前：\(latest.reading.planType ?? "未知")）", "This release opens automatically only for personal Plus accounts (current: \(latest.reading.planType ?? "unknown"))"))
+            // Per-identity rules: the current account's own records (A's do not block or stand in for B's).
+            if let block = AnchorPolicy.blockReason(ledger, now: now(), windowLength: windowLength, accountTag: currentTag) {
+                check("ledger", false, block.message)
+                preflight.decision = block
+            }
+        } else if let block = AnchorPolicy.blockReason(ledger, now: now(), windowLength: windowLength, accountTag: currentTag) {
+            return .skipped(block, preflight)
+        }
+        let idle = view.phase == .unanchored && view.confirmed
+        let cal = config.plan.calendar()
+        var idleHint: String?
+        let idleMessage: String
+        var idleCheckID = "window_idle"
+        switch view.phase {
+        case .unanchored where view.confirmed:
+            idleMessage = tr("窗口空闲（两次读数确认）", "Window idle (confirmed by two reads)")
+        case .active:
+            let used = view.usedPercent.map { "\(Int($0.rounded()))%" } ?? "?"
+            let resets = view.resetsAt.map { AnchorText.clock($0, calendar: cal, now: now()) } ?? "?"
+            if let previous, WindowClassifier.classify(latest: previous).phase == .unanchored, view.anchoredAt.map({ $0 > previous.readAt.addingTimeInterval(-5) }) ?? false {
+                // Opened between our two reads — most likely by the user. Nothing to send.
+                idleCheckID = "user_opened"
+                idleMessage = tr("两次读取之间窗口已被开启（多半是你正在使用），约 \(resets) 刷新", "The window was opened between the two reads (probably by you), refreshes around \(resets)")
+                idleHint = tr("本次无需发送", "Nothing to send")
+            } else {
+                idleMessage = tr("窗口已在进行中：已用 \(used)，约 \(resets) 刷新", "The window is already running: \(used) used, refreshes around \(resets)")
+                idleHint = tr("现在发送不会改变刷新时间，所以不发。\(resets) 之后再试，或开启自动开窗让 App 到点处理", "Sending now would not change the refresh time, so nothing is sent. Try after \(resets), or turn on automatic opening")
+            }
+        case .unanchored:
+            idleMessage = view.evidence == "unanchored.reset_passed"
+                ? tr("读数显示的刷新时间已经过去（读数异常或过期）", "The reading\u{2019}s refresh time is in the past (stale or anomalous)") : tr("两次读数无法确认窗口空闲（\(view.evidence)）", "The two reads could not confirm an idle window (\(view.evidence))")
+            idleHint = tr("为安全起见不发，稍后重新读取", "Not sent to be safe; will read again later")
+        case .unknown:
+            idleMessage = tr("无法确认窗口状态（\(view.evidence)）", "Cannot confirm the window state (\(view.evidence))")
+            idleHint = tr("为安全起见不发", "Not sent to be safe")
+        case .notApplicable:
+            idleMessage = tr("账号没有短周期窗口", "This account has no short window")
+        }
+        check(idleCheckID, idle, idleMessage)
+        var target: Date?
+        if trigger == .scheduled {
+            let strategy = try? config.strategy.map { try StrategyRegistry.make($0.id, $0.parameters) }
+            let action = DecisionEngine.evaluate(EngineInput(now: now(), plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: now()),
+                                                             window: view, weeklyUsedPercent: latest.reading.weekly?.usedPercent,
+                                                             ordinaryUsageAllowed: latest.reading.ordinaryUsageAllowed, safety: config.safety,
+                                                             handledTargets: ledger.handledTargets(for: currentTag),
+                                                             justWoke: store.loadState().justWoke(at: now())))
+            preflight.decision = action.reason
+            target = action.reason.target
+            if case .anchorNow = action { check("strategy", true, action.reason.message) } else { check("strategy", false, action.reason.message) }
+        } else {
+            preflight.decision = Reason("manual", tr("手动开窗", "Manual opening"))
+        }
+
+        if let failure = preflight.firstFailure {
+            if failure.id == "ledger", let block = preflight.decision { return .skipped(block, preflight) }
+            let hint = ["window_idle", "user_opened"].contains(failure.id) ? idleHint.map { "。" + $0 } ?? "" : ""
+            return .skipped(Reason("preflight.\(failure.id)", failure.message + hint), preflight)
+        }
+        if dryRun { return .dryRun(preflight) }
+
+        // The two reads take ~25 s; the user may have paused, switched off or changed the plan meanwhile.
+        // Re-read the configuration right before sending and give up on any change (review 12-26, P0).
+        if let current = try? store.load() {
+            // Any change that affects dispatch cancels; display-only changes (language) do not (review 12-26 v3).
+            if trigger == .scheduled && current.revision != config.revision && current.dispatchSignature != config.dispatchSignature {
+                return .skipped(Reason("executor.config_changed", tr("检查期间设置有变化（暂停、关闭或换方案），本次不发送，按新设置重新安排", "Settings changed during the checks (pause, off or another plan); not sent, re-planning with the new settings")), preflight)
+            }
+            if current.isPaused(at: now()) && !config.isPaused(at: now()) {
+                return .skipped(Reason("engine.paused", tr("检查期间已暂停，本次不发送", "Paused during the checks; not sent")), preflight)
+            }
+        } else {
+            return .skipped(Reason("executor.config", tr("无法重新读取设置，本次不发送", "Could not re-read the settings; not sent")), preflight)
+        }
+
+        // 2. Record before sending, so a crash can never lead to a silent duplicate.
+        let accountTag = currentTag
+        var attempt = AnchorAttempt(trigger: trigger, reasonCode: preflight.decision?.code ?? "manual", startedAt: now(),
+                                    targetAt: target, accountTag: accountTag)
+        func reserve() -> Bool {
+            attempt.startedAt = now()
+            return (try? store.updateAnchorLedger { $0.append(attempt) }) != nil
+        }
+        // Both payloads share this reservation, executor lock and read-back. A crash between writing the opening
+        // ledger and writing/sending a continuation cannot cause a second request for this target on restart.
+        var continuationResult: SendResult?
+        var continuationOccupies = false
+        if trigger == .scheduled, let opening = ContinuationRunner.markedOpening(config: config, decision: preflight.decision) {
+            guard now() >= opening else {
+                return .skipped(Reason("continue.before_opening", tr("尚未到标记的开窗时点", "The marked opening is not due yet")), preflight)
+            }
+            guard let gateway = continuationGateway else {
+                return .skipped(Reason("continue.unavailable", tr("续跑通道不可用，本次不发送", "Continuation unavailable; nothing will be sent")), preflight)
+            }
+            let runner = ContinuationRunner(store: store, gateway: gateway, reader: reader, now: now)
+            switch runner.dispatch(config: config, opening: opening, idle: latest.reading,
+                                   previouslyHandled: ledger.handledTargets(for: accountTag), reserveOpening: {
+                attempt.reasonCode = "continue.at_opening"
+                return reserve()
+            }) {
+            case .ordinary: break
+            case .stop(let reason): return .skipped(reason, preflight)
+            case .attempted(let result, let occupies): continuationResult = result; continuationOccupies = occupies
+            }
+        }
+
+        // 3. Only the ordinary route sends the tiny request.
+        let result: SendResult
+        if let continuationResult { result = continuationResult }
+        else {
+            guard reserve() else {
+                return .skipped(Reason("executor.ledger", tr("无法写入开窗记录，未发送", "Could not write the open-window record; not sent")), preflight)
+            }
+            result = sender.send(timeout: timing.sendTimeout)
+        }
+        attempt.finishedAt = now()
+        attempt.exit = result.exit.rawValue
+        attempt.exitCode = result.exitCode
+        attempt.usageLimitHint = result.usageLimitHint
+        let afterSend = attempt
+        _ = try? store.updateAnchorLedger { $0.update(afterSend.id) { $0 = afterSend } }
+
+        // 4. Read back (never re-send here). A read from another account or another quota pool cannot confirm
+        // anything; a read with a different window length is contradictory and keeps the outcome unknown.
+        let expectedMinutes = latest.reading.short?.windowMinutes
+        let expectedPool = latest.reading.pool
+        var verdict = AnchorVerdict.pending
+        var post: [QuotaReading] = []
+        for delay in timing.verifyDelays {
+            sleep(delay)
+            guard let status = (try? reader.read(count: 1, interval: 0))?.last else { continue }
+            record([status], config: config)
+            let r = status.reading
+            guard r.accountTag != nil, r.accountTag == accountTag else {
+                attempt.note = "account_changed"
+                verdict = .pending
+                break
+            }
+            if let p = r.pool, p != (expectedPool ?? "codex") {
+                attempt.note = "pool_changed"
+                verdict = .pending
+                break
+            }
+            if r.short?.windowMinutes != expectedMinutes {
+                attempt.note = "window_changed"
+                verdict = .pending
+                break
+            }
+            let prev = post.last { r.readAt.timeIntervalSince($0.readAt) >= 20 }
+            post.append(r)
+            let v = WindowClassifier.classify(latest: r, previous: prev)
+            verdict = AnchorVerifier.verdict(v, sentFrom: attempt.startedAt, sentTo: attempt.finishedAt ?? attempt.startedAt,
+                                             tolerance: timing.tolerance)
+            if verdict != .pending { break }
+        }
+        attempt.verifiedAt = now()
+        switch verdict {
+        case .confirmed(let resets):
+            attempt.status = .confirmed
+            attempt.resetsAt = resets
+        case .preempted(let resets):
+            attempt.status = .preempted
+            attempt.resetsAt = resets
+        case .notCounted:
+            // Even if the quota meter is still floating, a real turn was accepted or may be queued. Never
+            // mark that target retryable merely because its quota use has not appeared yet.
+            attempt.status = continuationOccupies ? .unverified : (result.exit == .ok && !result.turnFailed ? .notCounted : .failed)
+        case .pending:
+            attempt.status = result.exit == .launchFailed ? .failed : .unverified
+        }
+        let final = attempt
+        _ = try? store.updateAnchorLedger { $0.update(final.id) { $0 = final } }
+        return .attempted(final, preflight)
+    }
+
+    private func record(_ statuses: [CodexStatus], config: AppConfig) {
+        _ = try? store.updateState { state in for s in statuses { state.record(s.reading) } }
+        for s in statuses {
+            try? store.appendHistory(HistorySample(reading: s.reading, strategy: config.strategy?.id, paused: config.paused,
+                                                       workBlocks: config.activeProfile?.workBlocks))
+        }
+    }
+}

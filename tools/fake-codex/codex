@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Offline stand-in for `codex`, for development, CI and screenshots. Never touches a real account.
+
+* `codex app-server`  — answers the read-only JSON-RPC methods smoo uses (initialize, account/read,
+  account/rateLimits/read, thread/list, thread/turns/list) with synthetic data. Anything else is an error.
+* `codex exec ...`    — never sends anything. Recorded in $QWS_FAKE_LOG (if set) and reported as failed.
+* `codex queue --thread ID --message TEXT` — simulated: marks the thread continued (a thread with
+  "activeWriter": true refuses `thread/resume` the way the real runtime does when the desktop app owns it).
+* `codex --version` / `codex login status` — fixed answers.
+
+It does NOT forward to a real Codex under any circumstance.
+
+State knobs (environment):
+  QWS_FAKE_STATE   JSON file holding the simulated provider state; created on first use. Keys:
+                   anchoredAt (epoch seconds or null), used (0..100), weeklyUsed, accountId, accountType,
+                   windowMinutes, allowExec (bool: let `exec` start the simulated window, still no network).
+  QWS_FAKE_LOG     file to append blocked/simulated `exec` calls to.
+
+Use with smoo:
+  QWS_HOME=$(mktemp -d) CODEX_HOME=$(mktemp -d) QWS_REQUIRE_FAKE=1 QWS_CODEX="$PWD/tools/fake-codex/codex" .build/debug/smoo status
+"""
+import json
+import os
+import sys
+import time
+
+VERSION = "codex-cli 0.0.0-fake"
+WINDOW = 300 * 60
+
+
+def load_state():
+    path = os.environ.get("QWS_FAKE_STATE")
+    default = {"anchoredAt": None, "used": 0, "weeklyUsed": 20, "accountId": "fake-account",
+               "accountType": "chatgpt", "windowMinutes": 300, "allowExec": False}
+    if not path:
+        return default, None
+    try:
+        with open(path) as f:
+            default.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+    return default, path
+
+
+def save_state(state, path):
+    if path:
+        with open(path, "w") as f:
+            json.dump(state, f)
+
+
+def rate_limits(state):
+    now = time.time()
+    anchored = state.get("anchoredAt")
+    if anchored is not None and now >= anchored + state["windowMinutes"] * 60:
+        anchored = None
+    if anchored is None:
+        resets, used = now + state["windowMinutes"] * 60, 0
+    else:
+        resets, used = anchored + state["windowMinutes"] * 60, state.get("used", 0)
+    bucket = {
+        "limitId": "codex", "planType": "plus",
+        "primary": {"usedPercent": used, "windowDurationMins": state["windowMinutes"], "resetsAt": int(resets)},
+        "secondary": {"usedPercent": state.get("weeklyUsed", 20), "windowDurationMins": 10080,
+                      "resetsAt": int(now + 3 * 86400)},
+        "rateLimitReachedType": None,
+    }
+    return {"accountId": state["accountId"], "ordinaryUsageAllowed": True,
+            "rateLimits": bucket, "rateLimitsByLimitId": {"codex": bucket}}
+
+
+def threads(state):
+    """Synthetic threads; QWS_FAKE_STATE may define "threads": [{"id","error","endedAgo","status"}]."""
+    out = []
+    for t in state.get("threads", [{"id": "t-demo", "status": "completed", "endedAgo": 3600}]):
+        out.append({"id": t["id"], "modelProvider": "openai", "cwd": "/tmp", "source": "vscode",
+                    "updatedAt": int(time.time()) - int(t.get("endedAgo", 3600)), "status": {"type": "idle"}})
+    return out
+
+
+def last_turn(state, thread_id):
+    for t in state.get("threads", [{"id": "t-demo", "status": "completed", "endedAgo": 3600}]):
+        if t["id"] == thread_id:
+            if t.get("continued"):
+                return {"id": "cont-" + thread_id, "status": "inProgress", "items": []}
+            turn = {"id": "turn-" + thread_id, "status": t.get("status", "completed"), "items": [],
+                    "startedAt": int(time.time()) - int(t.get("endedAgo", 3600)) - 60,
+                    "completedAt": int(time.time()) - int(t.get("endedAgo", 3600))}
+            if t.get("error"):
+                turn["error"] = {"message": "x", "codexErrorInfo": t["error"]}
+            return turn
+    return {"id": "turn-none", "status": "completed", "items": []}
+
+
+PENDING_COMPLETIONS = []
+
+
+def start_turn(state, p):
+    log = os.environ.get("QWS_FAKE_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(time.strftime("%F %T") + " turn/start " + str(p.get("threadId")) + "\n")
+    _, path = load_state()
+    for t in state.get("threads", []):
+        if t["id"] == p.get("threadId"):
+            t["continued"] = True
+    save_state(state, path)
+    PENDING_COMPLETIONS.append({"threadId": p.get("threadId"), "turn": {"id": "cont-" + str(p.get("threadId")), "status": "completed", "items": []}})
+    return {"turn": {"id": "cont-" + str(p.get("threadId")), "status": "inProgress", "items": []}}
+
+
+class RpcError(Exception):
+    pass
+
+
+def resume(state, p):
+    # A thread with "activeWriter": true is loaded by another client (e.g. the desktop app), like the real runtime.
+    for t in state.get("threads", []):
+        if t["id"] == p.get("threadId") and t.get("activeWriter"):
+            raise RpcError("thread %s already has an active writer" % t["id"])
+    return {"thread": {"id": p.get("threadId")}, "cwd": "/tmp", "model": "fake", "modelProvider": "openai"}
+
+
+def queue_cmd(argv):
+    """`codex queue --thread ID --message TEXT`: the (simulated) owner picks it up and starts the next turn."""
+    tid = argv[argv.index("--thread") + 1] if "--thread" in argv else None
+    log = os.environ.get("QWS_FAKE_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(time.strftime("%F %T") + " queue " + str(tid) + "\n")
+    state, path = load_state()
+    for t in state.get("threads", []):
+        if t["id"] == tid:
+            t["continued"] = True
+    save_state(state, path)
+    print("Queued message q-%s for thread %s." % (tid, tid))
+    return 0
+
+
+def app_server():
+    state, _ = load_state()
+    handlers = {
+        "initialize": lambda p: {"userAgent": "fake"},
+        "account/read": lambda p: {"account": {"type": state["accountType"], "planType": "plus"}, "requiresOpenaiAuth": True},
+        "account/rateLimits/read": lambda p: rate_limits(state),
+        "thread/list": lambda p: {"data": [t for t in threads(state)
+                                            if not p.get("includedThreadIds") or t["id"] in p["includedThreadIds"]]},
+        "thread/turns/list": lambda p: {"data": [last_turn(state, p.get("threadId"))]},
+        # Continuation channel (simulated only; nothing leaves this process).
+        "thread/resume": lambda p: resume(state, p),
+        "turn/start": lambda p: start_turn(state, p),
+    }
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if "id" not in msg:
+            continue  # notification
+        method = msg.get("method")
+        if method in handlers:
+            try:
+                reply = {"jsonrpc": "2.0", "id": msg["id"], "result": handlers[method](msg.get("params") or {})}
+            except RpcError as e:
+                reply = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32600, "message": str(e)}}
+        else:
+            reply = {"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "not supported by fake"}}
+        sys.stdout.write(json.dumps(reply) + "\n")
+        while PENDING_COMPLETIONS:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "turn/completed", "params": PENDING_COMPLETIONS.pop(0)}) + "\n")
+        sys.stdout.flush()
+
+
+def exec_cmd(argv):
+    log = os.environ.get("QWS_FAKE_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(time.strftime("%F %T") + " exec " + " ".join(argv) + "\n")
+    state, path = load_state()
+    if state.get("allowExec"):
+        # Simulated only: start the fake window, as a counted request would. No network.
+        if state.get("anchoredAt") is None or time.time() >= state["anchoredAt"] + WINDOW:
+            state["anchoredAt"] = time.time()
+            state["used"] = 1
+            save_state(state, path)
+        print(json.dumps({"type": "thread.started"}))
+        print(json.dumps({"type": "turn.completed"}))
+        return 0
+    print(json.dumps({"type": "turn.failed", "error": {"message": "blocked by fake codex (no request sent)"}}))
+    return 3
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] in ("--version", "-V"):
+        print(VERSION)
+        return 0
+    if args[0] == "app-server":
+        app_server()
+        return 0
+    if args[0] == "exec":
+        return exec_cmd(args)
+    if args[0] == "queue":
+        return queue_cmd(args)
+    if args[:2] == ["login", "status"]:
+        print("Logged in using ChatGPT (fake)")
+        return 0
+    print("fake codex: unsupported command " + " ".join(args), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

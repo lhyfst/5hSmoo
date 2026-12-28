@@ -1,0 +1,28 @@
+# 私人知识目录软链与构建/实测产物不入库
+know
+out/
+temp/
+.build/
+.swiftpm/
+DerivedData/
+.qws-dev/
+.smoo-dev/
+# Local schedules, readings, and dispatch history must not become release fixtures.
+config.json
+state.json
+history.jsonl
+events.jsonl
+anchors.json
+continuations.json
+*.xcuserstate
+xcuserdata/
+.DS_Store
+__pycache__/
+# Distribution outputs and local signing material are never source inputs.
+*.app/
+*.dmg
+*.pkg
+*.p12
+*.pfx
+*.p8
+5hSmoo-*.zip

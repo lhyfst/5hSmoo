@@ -1,0 +1,105 @@
+name: ci
+
+# Clean checkout on macOS: unit tests, release build, CLI JSON contract and an offline smoke test.
+# Never touches a real Codex account: QWS_REQUIRE_FAKE=1 restricts runtime discovery to the bundled fake,
+# and no secrets or signing certificates are used by this workflow.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      QWS_REQUIRE_FAKE: "1"
+      QWS_CODEX: ${{ github.workspace }}/tools/fake-codex/codex
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain and public CLI product
+        run: |
+          swift --version
+          swift package describe --type json | python3 -c 'import json, sys; names = {p["name"] for p in json.load(sys.stdin)["products"]}; assert "smoo" in names and "qws" not in names, names'
+      - name: Reject local plans, readings and bundles in release sources
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import PurePosixPath
+          paths = [PurePosixPath(p) for p in subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0') if p]
+          private = {'config.json', 'state.json', 'anchors.json', 'continuations.json', 'history.jsonl', 'events.jsonl'}
+          assert not any(p.name in private or p.parts[0] in {'know', 'out', 'temp', '.qws-dev', '.smoo-dev'} for p in paths), 'local runtime data tracked'
+          PY
+      - name: Unit tests
+        run: CODEX_HOME="$RUNNER_TEMP/codex-test" QWS_HOME="$RUNNER_TEMP/smoo-test" swift test
+      - name: Check distribution fails closed without identity (no upload)
+        run: |
+          bash -n scripts/build_app.sh && bash -n scripts/release_macos.sh
+          export SMOO_RELEASE_DIR="$RUNNER_TEMP/no-release"
+          env -u SMOO_SIGN_IDENTITY -u SMOO_TEAM_ID -u SMOO_NOTARY_PROFILE scripts/release_macos.sh --help
+          if env -u SMOO_SIGN_IDENTITY -u SMOO_TEAM_ID -u SMOO_NOTARY_PROFILE scripts/release_macos.sh --notarize 0.4.0; then exit 1; fi
+          test ! -e "$SMOO_RELEASE_DIR"
+          if SMOO_GITHUB_REPOSITORY='bad&owner/5hSmoo' scripts/build_app.sh; then exit 1; fi
+      - name: Build and package release and debug (app + smoo CLI)
+        run: |
+          SMOO_GITHUB_REPOSITORY=smoo-ci-fixture/5hSmoo scripts/build_app.sh
+          printf '%s\n' '{"repository":{"fork":false}}' > "$RUNNER_TEMP/test-event.json"
+          GITHUB_ACTIONS=true GITHUB_EVENT_NAME=push GITHUB_REPOSITORY=smoo-ci-fixture/5hSmoo GITHUB_EVENT_PATH="$RUNNER_TEMP/test-event.json" scripts/build_app.sh debug
+      - name: Forks and PRs from forks get no inferred source link
+        run: |
+          export GITHUB_ACTIONS=true GITHUB_REPOSITORY=smoo-ci-fixture/5hSmoo GITHUB_EVENT_PATH="$RUNNER_TEMP/fork-event.json"
+          for event in push pull_request; do
+            if [[ "$event" == push ]]; then
+              printf '%s\n' '{"repository":{"fork":true}}' > "$GITHUB_EVENT_PATH"
+            else
+              printf '%s\n' '{"repository":{"fork":false},"pull_request":{"head":{"repo":{"fork":true}}}}' > "$GITHUB_EVENT_PATH"
+            fi
+            app="$RUNNER_TEMP/$event/5hSmoo-Dev.app"
+            GITHUB_EVENT_NAME="$event" QWS_APP_OUT="$app" scripts/build_app.sh debug
+            if plutil -extract SmooGitHubRepository raw -o - "$app/Contents/Info.plist"; then exit 1; fi
+          done
+      - name: Offline smoke test (fake Codex, throw-away data dir)
+        run: scripts/smoke.sh "$(swift build -c release --show-bin-path)/smoo"
+      - name: App self-test (offline, no window)
+        run: |
+          export QWS_HOME="$RUNNER_TEMP/smoo-selftest" CODEX_HOME="$RUNNER_TEMP/codex-selftest"
+          "$(swift build -c release --show-bin-path)/QWSApp" --self-test --offline
+      - name: Verify both bundles and their data-directory identities
+        run: |
+          export HOME="$RUNNER_TEMP/pkg-home" CFFIXED_USER_HOME="$RUNNER_TEMP/pkg-home" CODEX_HOME="$RUNNER_TEMP/pkg-codex"
+          for app in out/5hSmoo.app out/dev/5hSmoo-Dev.app; do
+            data=QuotaWindowScheduler
+            id=local.dev.quota-window-scheduler
+            revision=31
+            if [[ "$app" == out/dev/* ]]; then data+=-Dev; id+=-dev; revision=32; fi
+            test "$(plutil -extract QWSDataDirectoryName raw -o - "$app/Contents/Info.plist")" = "$data"
+            test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "$id"
+            test -x "$app/Contents/MacOS/QuotaWindowScheduler"
+            test -x "$app/Contents/Resources/bin/smoo"
+            test "$(plutil -extract SmooGitHubRepository raw -o - "$app/Contents/Info.plist")" = smoo-ci-fixture/5hSmoo
+            test -f "$app/Contents/Resources/AppIcon.icns"
+            cmp LICENSE "$app/Contents/Resources/LICENSE"
+            # Resources are explicitly packaged, never copied from an Application Support or test home.
+            python3 -c 'from pathlib import Path; import sys; root=Path(sys.argv[1]); actual={str(p.relative_to(root)) for p in root.rglob("*")}; assert actual == {"AppIcon.icns", "LICENSE", "bin", "bin/smoo"}, actual' "$app/Contents/Resources"
+            plutil -lint "$app/Contents/Info.plist"
+            cli="$app/Contents/Resources/bin/smoo"
+            codesign --verify --strict "$cli"
+            codesign --verify --deep --strict "$app"
+            for code in "$cli" "$app"; do
+              signature="$(codesign --display --verbose=4 "$code" 2>&1)"
+              grep -Fxq 'Signature=adhoc' <<< "$signature"
+            done
+            # With no QWS_HOME override, each bundled CLI must find its original, distinct store.
+            store="$HOME/Library/Application Support/$data"
+            mkdir -p "$store"
+            printf '{"revision":%s}\n' "$revision" > "$store/config.json"
+            version="$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
+            test "$(env -u QWS_HOME "$cli" --version)" = "$version"
+            selftest="$(env -u QWS_HOME "$app/Contents/MacOS/QuotaWindowScheduler" --self-test --offline)"
+            grep -Fxq "5hSmoo $version" <<< "$selftest"
+            grep -Fxq "CLI: $(pwd -P)/$cli" <<< "$selftest"
+            env -u QWS_HOME "$cli" plan show --json | python3 -c 'import json, sys; assert json.load(sys.stdin)["revision"] == int(sys.argv[1])' "$revision"
+          done
