@@ -1,8 +1,10 @@
-<h1><img src="Resources/Brand/AppIcon.svg" width="40" height="40" align="middle" alt="">&nbsp;5hSmoo&nbsp;<sup><a href="README.md" title="简体中文">中文</a> · EN</sup></h1>
+# ![5hSmoo logo](Resources/Brand/AppIcon-40.png) 5hSmoo · [中文](README.md "简体中文")
+
+*A smoother way to work with Codex’s five-hour limit.*
 
 ChatGPT Plus has a five-hour usage limit for Codex. **5hSmoo** opens a quota window early so that the reset can fall in the middle of your work session. You can use what’s left in the first window, then start using the next. If the limit interrupts a task, 5hSmoo can resume it at a scheduled opening once quota is available again.
 
-*A smoother way to work with Codex’s five-hour limit.* · [MIT](LICENSE)
+[MIT](LICENSE)
 
 ## How it works
 
