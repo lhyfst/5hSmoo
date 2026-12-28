@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-15
+    # Use the standard Intel pool for pushes and release tags; PRs retain Apple silicon coverage.
+    runs-on: ${{ github.event_name == 'push' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 30
     outputs:
       release_tag: ${{ steps.version_tag.outputs.tag }}

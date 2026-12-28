@@ -30,10 +30,9 @@ Drag `out/5hSmoo.app` into Applications and open it.
 
 ```text
 Install 5hSmoo: https://github.com/lhyfst/5hSmoo
-Prefer a notarized app for this computer from Releases. Verify the checksum, signature and notarization.
-If only source is available, ask before compiling. Once I agree, build, install and open the app.
-Ask before replacing an existing copy. Leave my schedule and automatic sending settings alone.
-Tell me the installed path and version.
+Prefer a notarized app from Releases. Verify its checksum, signature and notarization before installing.
+If no suitable package is available for this computer, build and install from source.
+Keep my schedule and automatic sending settings unchanged. Tell me the install path and version.
 ```
 
 ## Set your schedule
