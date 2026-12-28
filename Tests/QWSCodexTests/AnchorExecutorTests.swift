@@ -299,13 +299,16 @@ final class AnchorExecutorTests: XCTestCase {
     func testActiveWindowIsNeverAnchored() throws {
         world.anchoredAt = world.now.addingTimeInterval(-3600)
         world.used = 40
-        let result = executor().run(trigger: .manual)
-        XCTAssertEqual(result.reason.code, "preflight.window_idle")
-        XCTAssertTrue(result.reason.message.contains("已用 40%"), result.reason.message)
-        XCTAssertTrue(result.reason.message.contains("09:00 刷新"), result.reason.message)
-        XCTAssertTrue(result.reason.message.contains("之后再试"), result.reason.message)
-        XCTAssertFalse(result.reason.message.contains("fixed_reset"), "no internal evidence codes for an active window")
-        XCTAssertEqual(sender.sends, 0)
+        for (zone, resetTime) in [(cal.timeZone.identifier, "09:00"), ("UTC", "01:00")] {
+            try store.update(by: "test") { $0.plan.timeZoneIdentifier = zone }
+            let result = executor().run(trigger: .manual)
+            XCTAssertEqual(result.reason.code, "preflight.window_idle")
+            XCTAssertTrue(result.reason.message.contains("已用 40%"), result.reason.message)
+            XCTAssertTrue(result.reason.message.contains("\(resetTime) 刷新"), result.reason.message)
+            XCTAssertTrue(result.reason.message.contains("之后再试"), result.reason.message)
+            XCTAssertFalse(result.reason.message.contains("fixed_reset"), "no internal evidence codes for an active window")
+            XCTAssertEqual(sender.sends, 0)
+        }
     }
 
     func testApiKeyAccountIsRefused() throws {
