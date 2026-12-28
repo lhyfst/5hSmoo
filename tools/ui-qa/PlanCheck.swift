@@ -43,7 +43,9 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
         let work = root.appendingPathComponent(".build/ui-qa").standardizedFileURL
         guard CommandLine.arguments.count == 2 else { require(false, "use plan.sh"); return }
         let run = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).standardizedFileURL
-        let home = run.appendingPathComponent("smoo"), codex = run.appendingPathComponent("codex")
+        guard let language = Lang(rawValue: env["QWS_LANG"] ?? "") else { require(false, "expected zh or en"); return }
+        let fixture = run.appendingPathComponent(language.rawValue, isDirectory: true)
+        let home = fixture.appendingPathComponent("smoo"), codex = fixture.appendingPathComponent("codex")
         let fake = root.appendingPathComponent("tools/fake-codex/codex").path
         require(run.deletingLastPathComponent().path == work.path && run.lastPathComponent.hasPrefix("run.") &&
                 env["QWS_HOME"] == home.path && env["CODEX_HOME"] == codex.path && env["QWS_REQUIRE_FAKE"] == "1" &&
@@ -51,7 +53,7 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
         require(try fm.contentsOfDirectory(atPath: home.path).isEmpty && fm.contentsOfDirectory(atPath: codex.path).isEmpty, "fixture directories must be empty")
         let store = ConfigStore(directory: home)
         let config = try store.update(by: "fixture") { config in
-            var plan = RefreshProfile.standardDay(name: "Example day")
+            var plan = RefreshProfile.standardDay(name: language == .zh ? "晚间续跑示例" : "Evening continuation demo")
             require(plan.continueAt.isEmpty, "the public template must not authorize continuation")
             plan.continueAt = [LocalTime(20)] // Explicit opt-in on the demo copy only.
             config.upsertProfile(plan, activate: true)
@@ -67,8 +69,13 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
         let host = NSHostingView(rootView: view)
         let window = MainNSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 615), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
+        // AppKit needs a window number for native control tracking. Never display pixels, intercept input,
+        // or activate: only this process sends events directly to its own transparent backing window.
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
         window.orderBack(nil)
         defer { window.orderOut(nil) }
+        require(model.language == language, "unexpected interface language")
 
         // OCR only our own view's bitmap. Its normalized coordinates, like the window's, start at the bottom left.
         func render() -> NSBitmapImageRep {
@@ -78,20 +85,30 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
             host.cacheDisplay(in: host.bounds, to: rep)
             return rep
         }
-        func locate(_ text: String, exact: Bool = true) throws -> CGPoint {
+        func locate(_ text: String, exact: Bool = true, inRow row: ClosedRange<CGFloat>? = nil) throws -> CGPoint {
             let end = Date().addingTimeInterval(15)
             let request = VNRecognizeTextRequest()
-            request.usesLanguageCorrection = false; request.recognitionLanguages = ["en-US"]
+            request.usesLanguageCorrection = false
+            request.recognitionLanguages = language == .zh ? ["zh-Hans", "en-US"] : ["en-US"]
+            func comparable(_ label: String) -> String { label.lowercased().filter { !$0.isWhitespace } }
             repeat {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.10))
-                try VNImageRequestHandler(cgImage: render().cgImage!, options: [:]).perform([request])
-                if let box = request.results?.first(where: { observation in
-                    guard let string = observation.topCandidates(1).first?.string else { return false }
-                    return exact ? string == text : string.contains(text)
-                })?.boundingBox {
-                    return CGPoint(x: box.midX * host.bounds.width, y: box.midY * host.bounds.height)
+                let image = render().cgImage!
+                // Vision may skip a column of small controls in a dense view. Retry in two overlapping halves;
+                // Vision returns box coordinates relative to its region, not to the whole image.
+                for roi in [CGRect(x: 0, y: 0, width: 1, height: 1), CGRect(x: 0, y: 0, width: 0.6, height: 1), CGRect(x: 0.4, y: 0, width: 0.6, height: 1)] {
+                    request.regionOfInterest = roi
+                    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                    if let box = request.results?.first(where: { observation in
+                        guard let string = observation.topCandidates(1).first?.string else { return false }
+                        if let row, !row.contains(observation.boundingBox.midY * host.bounds.height) { return false }
+                        return exact ? comparable(string) == comparable(text) : comparable(string).contains(comparable(text))
+                    })?.boundingBox {
+                        return CGPoint(x: (roi.minX + box.midX * roi.width) * host.bounds.width, y: box.midY * host.bounds.height)
+                    }
                 }
             } while Date() < end
+            try render().representation(using: .png, properties: [:])?.write(to: fixture.appendingPathComponent("ocr-failure.png"))
             fputs("plan-check: could not find \(text); visible text: \(request.results?.compactMap { $0.topCandidates(1).first?.string } ?? [])\n", stderr)
             exit(1)
         }
@@ -106,44 +123,58 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
                 if event.windowNumber == window.windowNumber { window.sendEvent(event) }
             }
         }
-        _ = try locate("8 days with readings", exact: false) // Default: four-week chart.
-        let use = try locate("Use")
+        func openingPicker(in view: NSView) -> NSSegmentedControl? {
+            if let picker = view as? NSSegmentedControl, picker.segmentCount == 2,
+               picker.label(forSegment: 0) == tr("开窗", "Open"), picker.label(forSegment: 1) == tr("开窗＋继续", "Open + continue") { return picker }
+            return view.subviews.lazy.compactMap { openingPicker(in: $0) }.first
+        }
+        let fourWeeks = tr("8 天有读数", "8 days with readings"), use = tr("采用", "Use")
+        _ = try locate(fourWeeks, exact: false)
+        _ = try locate(use)
+        let openings = [LocalTime(5), LocalTime(10), LocalTime(15), LocalTime(20)]
+        func checkOpening(_ time: LocalTime) throws {
+            click(try locate(time.description, exact: time != LocalTime(20)))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            _ = render() // Opening the editor can change the fitting height.
+            guard let picker = openingPicker(in: host) else { require(false, "no native action picker at \(time)"); return }
+            let row = picker.convert(picker.bounds, to: nil)
+            // Verify the *edited* time next to the picker as well as its value: earlier clicks cannot stand in for this one.
+            _ = try locate(time.description, exact: false, inRow: row.minY...row.maxY)
+            require(picker.selectedSegment == (time == LocalTime(20) ? 1 : 0), "incorrect native action at \(time)")
+        }
+        for time in openings { try checkOpening(time) }
+        // Capture *before* applying the recommendation, with the native 20:00 action visibly selected.
         // Normalize the display-dependent bitmap to standard sRGB. The preview doesn't need a monitor profile.
         guard let image = render().cgImage,
               let rgb = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
             require(false, "could not allocate preview bitmap"); return
         }
-        rgb.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        rgb.setFillColor(CGColor(gray: 1, alpha: 1)); rgb.fill(bounds) // Fractional fitting heights can leave subpixel transparent margins.
+        rgb.draw(image, in: bounds)
         guard let pixels = rgb.makeImage(), let png = NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:]) else {
             require(false, "could not encode PNG"); return
         }
-        click(try locate("1 wk"))
-        _ = try locate("6 days with readings", exact: false)
-        click(try locate("4 wk"))
-        _ = try locate("8 days with readings", exact: false)
+        click(try locate(tr("1 周", "1 wk")))
+        _ = try locate(tr("6 天有读数", "6 days with readings"), exact: false)
+        click(try locate(tr("4 周", "4 wk")))
+        _ = try locate(fourWeeks, exact: false)
         let before = try store.load().activeProfile!
-        require(before.openingTimes == [LocalTime(5), LocalTime(10), LocalTime(15), LocalTime(20)] &&
-                before.continueAt == [LocalTime(20)], "only the 20:00 opening should be marked")
-        click(use)
-        let undo = try locate("Undo")
+        require(before.openingTimes == openings && before.continueAt == [LocalTime(20)], "only the 20:00 opening should be marked")
+        click(try locate(use))
+        let undo = try locate(tr("撤销", "Undo"))
         let adopted = try store.load().activeProfile!
         require(adopted.recommendationSource == .workTime && adopted.openingTimes != before.openingTimes && adopted.workBlocks == before.workBlocks &&
                 !adopted.openingTimes.contains(LocalTime(20)) && adopted.continueAt.isEmpty, "applying a recommendation must drop the retired 20:00 mark")
         click(undo)
-        _ = try locate("Use")
+        _ = try locate(use)
         require(try store.load().activeProfile == before, "Undo must restore the four openings, work hours and explicit 20:00 continuation")
-        click(try locate("20:00", exact: false))
-        _ = try locate("Open + continue", exact: false)
-        func openingPicker(in view: NSView) -> NSSegmentedControl? {
-            if let picker = view as? NSSegmentedControl, picker.segmentCount == 2, picker.label(forSegment: 1) == "Open + continue" { return picker }
-            return view.subviews.lazy.compactMap { openingPicker(in: $0) }.first
-        }
-        require(openingPicker(in: host)?.selectedSegment == 1, "20:00 must still show Open + continue in the native editor")
-        require(try store.load().automation == config.automation && model.snapshot?.source == "none" &&
-                fm.contentsOfDirectory(atPath: codex.path).isEmpty && ["fake.log", "fake.json"].allSatisfy { !fm.fileExists(atPath: run.appendingPathComponent($0).path) }, "offline boundary changed")
-        let destination = run.appendingPathComponent("Plan-preview.png")
+        try checkOpening(LocalTime(20))
+        require(try window.alphaValue == 0 && window.ignoresMouseEvents && store.load().automation == config.automation && model.snapshot?.source == "none" &&
+                fm.contentsOfDirectory(atPath: codex.path).isEmpty && ["fake.log", "fake.json"].allSatisfy { !fm.fileExists(atPath: fixture.appendingPathComponent($0).path) }, "offline boundary changed")
+        let destination = run.appendingPathComponent("Plan-evening-\(language.rawValue).png")
         try png.write(to: destination)
-        print("PASS: native recommendation/undo restored the marked opening on disk and in PlanView; provider untouched.\nPreview: \(destination.path)")
+        print("PASS [\(language.rawValue)]: 05:00, 10:00, 15:00 open only; 20:00 open + continue. Native Use/Undo restored the plan; provider untouched.\nPreview: \(destination.path)")
     }
 }

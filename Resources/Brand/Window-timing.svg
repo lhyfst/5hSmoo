@@ -1,38 +1,49 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="154" viewBox="0 0 720 154" role="img" aria-labelledby="title desc">
-  <title id="title">5hSmoo · 08:00–12:00</title>
-  <desc id="desc">The blue band marks work hours. In A the window opens at 08:00 and resets at 13:00, after work. In B it opens at 05:00 and resets at 10:00, halfway through work. Circles mark openings; diamonds mark resets.</desc>
-  <rect x="1" y="1" width="718" height="152" rx="14" fill="#fafbfd" stroke="#dce3eb"/>
-  <rect x="320" y="10" width="280" height="134" rx="8" fill="#dfeeff"/>
-  <g fill="none" stroke="#b6c5d4" stroke-dasharray="2 5">
-    <path d="M110 19v101 M320 19v101 M460 19v101 M600 19v101 M670 19v101"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="218" viewBox="0 0 760 218" xml:lang="zh-CN" role="img" aria-labelledby="title desc">
+  <title id="title">05:00 开窗，10:00 在上午工作中途刷新</title>
+  <desc id="desc">两条色带按同一时间尺度排列。上排：第一窗 05:00–10:00，第二窗 10:00–15:00。下排：08:00–10:00 工作时用第一窗余量，10:00–12:00 工作时用第二窗额度。</desc>
+  <defs>
+    <clipPath id="windows"><rect x="50" y="72" width="660" height="36" rx="9"/></clipPath>
+    <clipPath id="work"><rect x="248" y="139" width="264" height="36" rx="9"/></clipPath>
+  </defs>
+  <rect x="1" y="1" width="758" height="216" rx="18" fill="#fff" stroke="#dbe1e8"/>
+  <rect x="22" y="125" width="716" height="76" rx="12" fill="#f5f7fa"/>
+  <g fill="none" stroke-width="1.5">
+    <path d="M50 58v11 M710 58v11" stroke="#b5bfcd"/>
+    <path d="M380 58v11" stroke="#bd5c24"/>
+    <path d="M248 109v28 M512 109v28" stroke="#b5bfcd" stroke-dasharray="3 4"/>
+    <path d="M380 109v28" stroke="#bd5c24" stroke-dasharray="3 4"/>
   </g>
-  <g font-family="system-ui, sans-serif" text-anchor="middle">
-    <g font-size="16" font-weight="650" fill="#3a485b">
-      <text x="34" y="55">A</text>
-      <text x="34" y="105">B</text>
+  <g clip-path="url(#windows)">
+    <rect x="50" y="72" width="330" height="36" fill="#e1ecff"/>
+    <rect x="380" y="72" width="330" height="36" fill="#ffe7d3"/>
+    <path d="M380 72v36" stroke="#fff" stroke-width="2"/>
+  </g>
+  <g clip-path="url(#work)">
+    <rect x="248" y="139" width="132" height="36" fill="#285cbd"/>
+    <rect x="380" y="139" width="132" height="36" fill="#a94c1b"/>
+    <path d="M380 139v36" stroke="#fff" stroke-width="2"/>
+  </g>
+  <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <g font-size="23" font-weight="700" fill="#203248">
+      <text x="50" y="32">05:00</text>
+      <text x="380" y="32" text-anchor="middle" fill="#9e4518">10:00</text>
+      <text x="710" y="32" text-anchor="end">15:00</text>
     </g>
-    <g fill="none" stroke="#46576d" stroke-width="4" stroke-linecap="round">
-      <path d="M320 50h350"/>
-      <path d="M110 100h350"/>
+    <g font-size="15" fill="#526273">
+      <text x="50" y="53">提前开窗</text>
+      <text x="380" y="53" text-anchor="middle" fill="#9e4518">额度刷新</text>
+      <text x="710" y="53" text-anchor="end">第二窗结束</text>
     </g>
-    <g fill="#c54b2a" stroke="#fff" stroke-width="2">
-      <circle cx="320" cy="50" r="7.5"/>
-      <circle cx="110" cy="100" r="7.5"/>
+    <g text-anchor="middle" font-size="17" font-weight="600">
+      <text x="215" y="96" fill="#244c89">第一窗 · 5 小时</text>
+      <text x="545" y="96" fill="#813d16">第二窗 · 5 小时</text>
+      <text x="314" y="163" fill="#fff">第一窗余量</text>
+      <text x="446" y="163" fill="#fff">第二窗额度</text>
     </g>
-    <g fill="#097768" stroke="#fff" stroke-width="2" stroke-linejoin="round">
-      <path d="m670 41 9 9-9 9-9-9z"/>
-      <path d="m460 91 9 9-9 9-9-9z"/>
-    </g>
-    <g font-size="14" font-weight="550" fill="#435469">
-      <text x="495" y="40">+5 h</text>
-      <text x="285" y="90">+5 h</text>
-    </g>
-    <g font-size="17" font-weight="600" fill="#203348">
-      <text x="110" y="136">05:00</text>
-      <text x="320" y="136">08:00</text>
-      <text x="460" y="136">10:00</text>
-      <text x="600" y="136">12:00</text>
-      <text x="670" y="136">13:00</text>
+    <text x="50" y="162" font-size="18" font-weight="650" fill="#23364b">上午工作时段</text>
+    <g font-size="14" fill="#405369" text-anchor="middle">
+      <text x="248" y="193">08:00 开工</text>
+      <text x="512" y="193">12:00 收工</text>
     </g>
   </g>
 </svg>

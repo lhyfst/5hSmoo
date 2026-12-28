@@ -1,51 +1,78 @@
-# 5hSmoo
+<h1><img src="Resources/Brand/AppIcon.svg" width="40" height="40" align="middle" alt="">&nbsp;5hSmoo&nbsp;<sup><a href="README.md" title="简体中文">中文</a> · EN</sup></h1>
 
-Codex on ChatGPT Plus has a five-hour usage limit. **5hSmoo** (Codex 5-hour limit smoother) opens a window early to bring the reset into the middle of your work session. You can use what’s left in one window, then draw on the next. Once quota is available again, the app can also resume a task stopped by the five-hour limit at an opening you’ve marked.
+ChatGPT Plus has a five-hour usage limit for Codex. **5hSmoo** opens a quota window early so that the reset can fall in the middle of your work session. You can use what’s left in the first window, then start using the next. If the limit interrupts a task, 5hSmoo can resume it at a scheduled opening once quota is available again.
 
-[简体中文](README.md) · [MIT](LICENSE)
+*A smoother way to work with Codex’s five-hour limit.* · [MIT](LICENSE)
 
 ## How it works
 
-After a window ends, [the first request that counts toward the limit](https://help.openai.com/en/articles/20001516) starts the next five-hour window. 5hSmoo opens it by sending one small request at the time you choose.
+Once a window ends, [the first request that counts toward your quota](https://help.openai.com/en/articles/20001516) starts the next five-hour timer. Say you work **08:00–12:00**. A first request at 08:00 means no reset until 13:00. If 5hSmoo sends a small request at **05:00**, the reset falls at **10:00** instead: two hours of work with the first window’s remaining quota, then two with fresh quota. The five-hour and weekly limits stay the same.
 
-![For the same eight-to-noon work session, A opens at eight and resets at one in the afternoon; B opens at five and resets at ten. Circles mark openings; diamonds mark resets.](Resources/Brand/Window-timing.svg)
+![Opening at 05:00 puts the reset at 10:00. Use the first window from 08:00 to 10:00 and the second from 10:00 to noon.](Resources/Brand/Window-timing-en.svg)
 
-The blue band is your **08:00–12:00** work session; the diamonds mark resets. In A, starting at 08:00 puts the reset at 13:00, after the session. In B, opening at 05:00 puts the **10:00 reset halfway through your morning**. Neither the five-hour cap nor the weekly cap changes.
+## Install
 
-## Install on your Mac
+### Install the packaged app
 
-**You don’t need Xcode to install a prebuilt app.** If this repository’s **Releases** page lists a notarized app for your Mac, download it, unzip it and drag `5hSmoo.app` into Applications. Double-click to open it. `Source code (zip)` is not the app.
+Open [GitHub Releases](https://github.com/lhyfst/5hSmoo/releases). If a notarized app is available for your Mac, download and unzip it, drag `5hSmoo.app` into Applications, and double-click it. **No Xcode required.** If you only see `Source code (zip)`, use the source instructions below.
 
-<details>
-<summary>What if only source code is available?</summary>
+### Build from source
 
-1. Download and unzip the source. You only need [Apple’s Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools) with Swift 6 or newer to build it, not the full Xcode app. If needed, run `xcode-select --install` in Terminal.
-2. In Terminal, type `cd` followed by a space, drag in the folder containing `Package.swift`, press Return and run `bash scripts/build_app.sh`.
-3. Drag the resulting `out/5hSmoo.app` into Applications and double-click it.
+You need Apple’s Command Line Tools with Swift 6 or newer, not the full Xcode app. If the tools aren’t installed, run `xcode-select --install` in Terminal. Once they’re ready, run:
 
-Or give your agent the repository URL: “Install 5hSmoo. Prefer a notarized app; if only source is available, ask before building. Leave my schedule and automatic sending settings alone.”
+```sh
+git clone https://github.com/lhyfst/5hSmoo
+cd 5hSmoo
+bash scripts/build_app.sh
+```
 
-</details>
+Drag `out/5hSmoo.app` into Applications and open it.
 
-## Set your schedule
+### Have an agent install it
 
-1. Sign in to Codex with your personal ChatGPT Plus account. Click the 5hSmoo menu-bar icon → **Settings → Plan** and choose **Default plan**. Its daily openings are **05:00, 10:00, 15:00 and 20:00**.
-2. Drag across **Work** to mark your busy hours. Click empty space on **Openings** to add a time, or drag a label to move it. Schedule the opening five hours before the reset you want.
-3. Turn on **Automatic opening** in **Overview** and leave the app running and your Mac awake at the scheduled time. In the example below, only **20:00** is marked **Open + continue**: select that action on the time label and enable **Allow continuation at opening** in Overview. The other three times only open a window.
+Copy this prompt to your agent:
 
-<img src="Resources/Brand/Plan-preview.png" width="720" alt="Plan view: 05:00, 10:00 and 15:00 only open a window. The purple 20:00 label also resumes work. The chart below shows usage across the day.">
+```text
+Install 5hSmoo on this Mac: https://github.com/lhyfst/5hSmoo
+Prefer a notarized app for this Mac from Releases. Verify the signature, notarization and checksum.
+If only source is available, ask me before compiling. Once I agree, build and install it.
+Install to ~/Applications and open it. Ask before replacing an existing copy.
+Leave my schedule and automatic sending settings alone. Tell me the installed path and version.
+```
 
-<details>
-<summary>Plan with an agent</summary>
+## Set your daily schedule
 
-Get the path to `smoo` from **Settings → More → Copy CLI path**. Ask: “Design a schedule around my work hours and recent usage. Show me the plan and wait for my approval before saving it.”
+Sign in to Codex with your personal ChatGPT Plus account, then open **5hSmoo → Settings → Plan** from the menu bar.
 
-**Example preview:** `smoo plan preview --open 05:00,10:00,15:00,20:00 --json` previews those four example times without saving anything. Substitute your own times.
+1. **Mark your work hours.** Drag across the **Work** row to mark when you use Codex most, for example 08:00–12:00 and 13:00–18:00.
+2. **Pick your reset times.** When would fresh quota help? You might choose 10:00 for the morning and 15:00 for the afternoon.
+3. **Enter the opening times.** Count back five hours from each reset. Click empty space on **Openings** to add a time, or drag an existing label. **Enter the opening, not the reset.**
 
-</details>
+| When I work | When I want fresh quota | Time to enter in Openings |
+| --- | --- | --- |
+| 08:00–12:00 | 10:00 | **05:00** |
+| 13:00–18:00 | 15:00 | **10:00** |
+| 18:00–23:00 | 20:00 | **15:00** |
+
+When you’re ready, turn on **Automatic opening** in **Overview**. Leave the app running and your Mac awake at opening time. The example below adds **Open + continue at 20:00**: select that action on the 20:00 label and enable **Allow continuation at opening** in Overview. Work can then resume at 20:00, not five hours later. The other three times only open a window.
+
+![Plan view: only the purple 20:00 opening can resume work. The chart shows usage intensity across the day.](Resources/Brand/Plan-evening-en.png)
+
+### Have an agent set the schedule
+
+Copy this prompt. The agent can find the app itself:
+
+```text
+Set up my daily 5hSmoo schedule on this Mac: https://github.com/lhyfst/5hSmoo
+Locate the installed 5hSmoo.app and use its bundled Contents/Resources/bin/smoo.
+Read my current plan and recent usage. If my work hours are unclear, ask me for them.
+Aim for a reset in the middle of each work period and schedule an opening five hours earlier.
+Preview the work hours, resets and openings, including which openings would resume tasks.
+Once I confirm, save that preview and read the plan back to verify it. Don’t enable automatic opening or continuation for me.
+```
 
 ## TODO
 
 - [ ] Support Windows, Linux and other operating systems.
-- [ ] Add support for five-hour sessions on [Claude Pro / Max (Claude Code)](https://support.claude.com/en/articles/11647753) and eligible models on [MiniMax M Plan Go / Explore / Build](https://platform.minimax.io/docs/m-plan/usage-rules).
+- [ ] Support five-hour sessions on [Claude Pro / Max (Claude Code)](https://support.claude.com/en/articles/11647753) and eligible models on [MiniMax M Plan Go / Explore / Build](https://platform.minimax.io/docs/m-plan/usage-rules).
 - [ ] Track rolling five-hour usage on [GLM Coding Plan Lite / Pro / Max](https://docs.z.ai/devpack/overview) and [Kimi Code (Kimi Plus and above)](https://www.kimi.com/code/docs/en/kimi-code/membership.html).
