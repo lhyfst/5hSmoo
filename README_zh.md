@@ -1,6 +1,6 @@
-# ![](Resources/Brand/AppIcon-40.png "5h 指五小时，Smoo 取自 smoother") 5hSmoo [![切换到英文](Resources/Brand/Language-switch.svg)](README.md "English")
+# [<img src="Resources/Brand/AppIcon.svg" width="40" height="40" alt="5hSmoo 图标">](Resources/Brand/AppIcon-1024.png "查看大图 · 5h 指五小时，Smoo 取自 smoother") 5hSmoo [![切换到英文](Resources/Brand/Language-switch.svg)](README.md "English")
 
-A smoother way to work with Codex’s five-hour limit. · [MIT](LICENSE)
+A smoother way to work with Codex’s five-hour limit. · [CLI 命令手册](CLI.md) · [MIT](LICENSE)
 
 ChatGPT Plus 有五小时额度限制。5hSmoo 帮你提前开启 Codex 的 **5h 额度窗口**（开窗），尽量把刷新点安排在工作时段中间，让你在同一段工作时间里用到前后两窗的额度。额度恢复后，它也能在你指定的开窗时刻自动续跑因限额中断的任务。
 
