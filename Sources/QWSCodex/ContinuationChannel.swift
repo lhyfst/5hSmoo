@@ -1,20 +1,20 @@
+import Dispatch
 import Foundation
 import QWSCore
 
-/// Talks to the Codex runtime for "continue after recovery" (launch scope 12-26 §2).
-/// Separate from the read-only `AppServerClient` on purpose: that client can never write; this one can do exactly
-/// two writes — resume a thread and start one turn in it — and nothing else (no thread creation, no config writes,
-/// no credit redemption). Server-initiated requests (approvals, input) are declined, so a task that needs a new
-/// permission stops instead of being approved by this app.
+/// Result of handing off the message. Neither receipt says that the task finished.
+public enum ContinuationReceipt: Equatable, Sendable {
+    case started(turnId: String)
+    case queued
+}
+
 public protocol ThreadGateway: AnyObject, Sendable {
     /// Recent, non-archived threads visible to the current account, newest first, last turn included.
-    /// `incomplete` = more pages existed than were read.
     func listCandidates(since: Date, maxThreads: Int) throws -> (threads: [ThreadCandidate], incomplete: Bool)
-    /// The thread's last turn right now (re-check just before sending).
     func lastTurn(threadId: String) throws -> ThreadCandidate?
-    /// Resumes the thread without changing its approval or sandbox policy and starts one turn with `text`.
-    /// Returns the new turn id when the service accepted it.
-    func startContinuation(threadId: String, text: String, clientMessageId: String, authorize: () -> Bool) throws -> String
+    /// Preserve the original thread's permissions and recheck both the sending account and the local grant.
+    func startContinuation(threadId: String, text: String, clientMessageId: String, account: (tag: String, salt: String),
+                           authorize: () -> Bool) throws -> ContinuationReceipt
 }
 
 /// The guard was revoked before turn/start or queue; no continuation was sent.
@@ -23,24 +23,19 @@ struct ContinuationCancelled: Error {}
 public final class LiveThreadGateway: ThreadGateway, @unchecked Sendable {
     let runtime: CodexRuntime
     let clientVersion: String
-    /// Keeps each started turn's app-server alive until the turn completes (or this long), so closing our process
-    /// does not cut the work short.
     let maxTurnSeconds: TimeInterval
-    /// After `codex queue`, how often / how long to look for the turn the owner started.
-    let queueLookups: Int
-    let queueLookupInterval: TimeInterval
+    let environment: [String: String]
 
     public init(runtime: CodexRuntime, clientVersion: String, maxTurnSeconds: TimeInterval = 6 * 3600,
-                queueLookups: Int = 15, queueLookupInterval: TimeInterval = 2) {
+                environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.runtime = runtime
         self.clientVersion = clientVersion
         self.maxTurnSeconds = maxTurnSeconds
-        self.queueLookups = queueLookups
-        self.queueLookupInterval = queueLookupInterval
+        self.environment = CodexExecSender.subscriptionEnvironment(environment)
     }
 
     private func session() throws -> ContinuationClient {
-        let c = try ContinuationClient(executable: URL(fileURLWithPath: runtime.path))
+        let c = try ContinuationClient(executable: URL(fileURLWithPath: runtime.path), environment: environment)
         _ = try c.request("initialize", params: [
             "clientInfo": ["name": CodexStatusReader.clientName, "title": "5hSmoo", "version": clientVersion],
         ])
@@ -48,169 +43,172 @@ public final class LiveThreadGateway: ThreadGateway, @unchecked Sendable {
         return c
     }
 
+    private static let sources = ["cli", "vscode", "appServer"]
+    // Do not set cwd here: on Windows the tray's launch directory isn't the thread's workspace.
+    private var threadFilter: [String: Any] {
+        ["currentAccountOnly": true, "archived": false, "useStateDbOnly": true,
+         "modelProviders": ["openai"], "sourceKinds": Self.sources]
+    }
+
     public func listCandidates(since: Date, maxThreads: Int) throws -> (threads: [ThreadCandidate], incomplete: Bool) {
         let c = try session()
         defer { c.close() }
         var out: [ThreadCandidate] = []
         var cursor: String?
-        var incomplete = false
-        pages: for _ in 0..<10 {
-            var params: [String: Any] = ["limit": 50, "currentAccountOnly": true, "archived": false,
-                                         "sortKey": "updated_at", "sortDirection": "desc", "useStateDbOnly": true]
+        for _ in 0..<10 {
+            var params = threadFilter
+            params["limit"] = 50; params["sortKey"] = "updated_at"; params["sortDirection"] = "desc"
             if let cursor { params["cursor"] = cursor }
             let page = try c.request("thread/list", params: params, timeout: 30)
-            for thread in (page["data"] as? [[String: Any]]) ?? [] {
-                if let updated = ThreadParsing.date(thread["updatedAt"]), updated < since { break pages }
-                // Title and preview may come with the listing: never read, shown or stored.
-                guard let id = thread["id"] as? String else { continue }
-                if out.count >= maxThreads { incomplete = true; break pages }
+            guard let threads = page["data"] as? [[String: Any]] else { throw AppServerError.malformed("thread/list") }
+            for thread in threads {
+                if let updated = ThreadParsing.date(thread["updatedAt"]), updated < since { return (out, false) }
+                guard let id = thread["id"] as? String, !id.isEmpty else { continue }
+                if out.count >= maxThreads { return (out, true) }
                 out.append(try candidate(thread: thread, client: c, id: id))
             }
             cursor = page["nextCursor"] as? String
-            if cursor == nil { break }
-            if out.count >= maxThreads { incomplete = true; break }
+            if cursor == nil { return (out, false) }
+            if out.count >= maxThreads { break }
         }
-        return (out, incomplete)
+        return (out, true)
     }
 
     public func lastTurn(threadId: String) throws -> ThreadCandidate? {
         let c = try session()
         defer { c.close() }
-        let page = try c.request("thread/list", params: ["includedThreadIds": [threadId], "currentAccountOnly": true,
-                                                         "archived": false, "useStateDbOnly": true], timeout: 30)
+        var params = threadFilter
+        params["includedThreadIds"] = [threadId]
+        let page = try c.request("thread/list", params: params, timeout: 30)
         guard let thread = (page["data"] as? [[String: Any]])?.first(where: { ($0["id"] as? String) == threadId }) else { return nil }
         return try candidate(thread: thread, client: c, id: threadId)
     }
 
     private func candidate(thread: [String: Any], client c: ContinuationClient, id: String) throws -> ThreadCandidate {
-        let turns = try? c.request("thread/turns/list", params: ["threadId": id, "limit": 1, "itemsView": "notLoaded"], timeout: 30)
-        let last = (turns?["data"] as? [[String: Any]])?.first
-        let status = (thread["status"] as? [String: Any])?["type"] as? String
-        let flags = ((thread["status"] as? [String: Any])?["activeFlags"] as? [String]) ?? []
-        let source = (thread["source"] as? String) ?? ((thread["source"] as? [String: Any]).flatMap { $0.keys.first })
-        let nonInteractive = ["exec", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"]
-            .contains(source ?? "") || thread["parentThreadId"] as? String != nil || (thread["ephemeral"] as? Bool ?? false)
-        return ThreadCandidate(threadId: id, cwd: thread["cwd"] as? String, lastTurnId: last?["id"] as? String,
-                               lastTurnStatus: last?["status"] as? String,
-                               lastTurnError: ThreadParsing.errorCode(last?["error"]),
-                               lastTurnEndedAt: ThreadParsing.date(last?["completedAt"]) ?? ThreadParsing.date(last?["startedAt"]),
-                               busy: status == "active" || !flags.isEmpty, archived: false, nonInteractive: nonInteractive)
+        let turns = try c.request("thread/turns/list", params: ["threadId": id, "limit": 1, "itemsView": "notLoaded"], timeout: 30)
+        guard let rows = turns["data"] as? [[String: Any]] else { throw AppServerError.malformed("thread/turns/list") }
+        let last = rows.first
+        let status = thread["status"] as? [String: Any]
+        let type = status?["type"] as? String
+        let cwd = ThreadParsing.workspace(thread["cwd"] as? String)
+        let nonInteractive = !Self.sources.contains(thread["source"] as? String ?? "") || thread["parentThreadId"] as? String != nil
+            || (thread["ephemeral"] as? Bool ?? false) || thread["modelProvider"] as? String != "openai" || cwd == nil
+        return ThreadCandidate(threadId: id, cwd: cwd, lastTurnId: last?["id"] as? String,
+                               lastTurnStatus: last?["status"] as? String, lastTurnError: ThreadParsing.errorCode(last?["error"]),
+                               lastTurnEndedAt: ThreadParsing.date(last?["completedAt"]),
+                               busy: (type != "idle" && type != "notLoaded") || !((status?["activeFlags"] as? [String]) ?? []).isEmpty,
+                               archived: thread["archived"] as? Bool ?? false, nonInteractive: nonInteractive)
     }
 
-    public func startContinuation(threadId: String, text: String, clientMessageId: String, authorize: () -> Bool) throws -> String {
+    public func startContinuation(threadId: String, text: String, clientMessageId: String, account: (tag: String, salt: String),
+                                  authorize: () -> Bool) throws -> ContinuationReceipt {
         let c = try session()
         do {
-            // No approval/sandbox/model/cwd overrides: the thread keeps its original policy.
+            // An independent preflight connection might not share this app-server's login.
+            let login = try c.request("account/read", params: ["refreshToken": false])
+            let limits = try c.request("account/rateLimits/read", params: ["excludeResetCreditDetails": true])
+            let r = CodexParsing.reading(rateLimits: limits, account: login, readAt: Date(), salt: account.salt)
+            guard r.accountType == "chatgpt", r.planType == "plus", r.pool == "codex", r.accountTag == account.tag,
+                  r.ordinaryUsageAllowed == true, !r.limitReached else { throw ContinuationCancelled() }
             do {
-                _ = try c.request("thread/resume", params: ["threadId": threadId, "excludeTurns": true], timeout: 60)
-            } catch AppServerError.rpc(_, let message) where message.contains("active writer") {
-                // The desktop app (or another client) has this thread loaded and owns it: nothing can be started from
-                // here. Hand the message to that owner through Codex's own queue instead (real case 12-27).
+                // No model/cwd/sandbox/approval/config overrides, and no history hydration.
+                let reply = try c.request("thread/resume", params: ["threadId": threadId, "excludeTurns": true], timeout: 60)
+                guard (reply["thread"] as? [String: Any])?["id"] as? String == threadId,
+                      reply["modelProvider"] as? String == "openai" else { throw ContinuationCancelled() }
+            } catch AppServerError.rpc("-32600", "active writer") {
                 c.close()
-                return try queueForOwner(threadId: threadId, text: text, authorize: authorize)
+                // The official queue accepts names as well as IDs: never let it resolve a name to another thread.
+                guard UUID(uuidString: threadId) != nil, authorize() else { throw ContinuationCancelled() }
+                let output = try BoundedProcess.run(executable: runtime.path, arguments: ["queue", "--thread", threadId, "--message", text],
+                                                    environment: environment, currentDirectory: nil, timeout: 60)
+                guard !output.timedOut else { throw AppServerError.timeout("queue") }
+                // Loss of the CLI connection is not proof a message was never enqueued. Never retry it.
+                guard output.status == 0 else { throw AppServerError.closed }
+                return .queued
             }
             guard authorize() else { throw ContinuationCancelled() }
             let started = try c.request("turn/start", params: [
-                "threadId": threadId,
-                "input": [["type": "text", "text": text]],
-                "clientUserMessageId": clientMessageId,
+                "threadId": threadId, "input": [["type": "text", "text": text]], "clientUserMessageId": clientMessageId,
             ], timeout: 60)
-            guard let turn = started["turn"] as? [String: Any], let turnId = turn["id"] as? String else {
-                c.close()
+            guard let turn = started["turn"] as? [String: Any], let turnId = turn["id"] as? String, !turnId.isEmpty else {
                 throw AppServerError.malformed("turn/start")
             }
-            // Keep this app-server alive until the turn completes, in the background.
             let limit = maxTurnSeconds
             DispatchQueue.global(qos: .utility).async {
                 _ = c.waitForTurnCompleted(threadId: threadId, turnId: turnId, timeout: limit)
                 c.close()
             }
-            return turnId
+            return .started(turnId: turnId)
         } catch {
             c.close()
             throw error
         }
     }
-
-    /// `codex queue --thread <id> --message <text>`: the thread's current owner submits it as the next turn.
-    /// Returns the new turn id once the owner has started it (looked up for a short while), else `queued:<message id>`.
-    func queueForOwner(threadId: String, text: String, authorize: () -> Bool) throws -> String {
-        let before = try? lastTurn(threadId: threadId)?.lastTurnId
-        guard authorize() else { throw ContinuationCancelled() }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: runtime.path)
-        p.arguments = ["queue", "--thread", threadId, "--message", text]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { throw AppServerError.launchFailed("queue") }
-        let deadline = Date().addingTimeInterval(60)
-        while p.isRunning && Date() < deadline { usleep(50_000) }
-        if p.isRunning { p.terminate(); throw AppServerError.timeout("queue") }
-        let output = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        guard p.terminationStatus == 0 else { throw AppServerError.rpc(code: "queue_\(p.terminationStatus)", message: "") }
-        // "Queued message <id> for thread <id>."
-        let queuedId = output.split(separator: " ").dropFirst(2).first.map(String.init) ?? "?"
-        for _ in 0..<queueLookups {
-            if let now = try? lastTurn(threadId: threadId)?.lastTurnId, now != before { return now }
-            Thread.sleep(forTimeInterval: queueLookupInterval)
-        }
-        return "queued:\(queuedId)"
-    }
 }
 
-/// Minimal JSON-RPC client for the continuation channel. Allow-list: reads plus `thread/resume` and `turn/start`.
+/// JSON-RPC on the continuation channel: reads plus thread/resume and turn/start, never approval grants.
 public final class ContinuationClient: @unchecked Sendable {
-    public static let allowedMethods: Set<String> = ["initialize", "thread/list", "thread/turns/list", "thread/resume", "turn/start"]
+    public static let allowedMethods: Set<String> = ["initialize", "account/read", "account/rateLimits/read", "thread/list", "thread/turns/list", "thread/resume", "turn/start"]
 
     private let process = Process()
     private let stdinPipe = Pipe()
     private let stdoutPipe = Pipe()
     private let lock = NSLock()
+    private let writeLock = NSLock()
     private var buffer = Data()
     private var responses: [Int: [String: Any]] = [:]
     private var waiters: [Int: DispatchSemaphore] = [:]
     private var nextID = 1
-    private var eof = false
-    private var completedTurns: Set<String> = []
+    private var eof = false, didClose = false
+    private struct Turn: Hashable { let thread: String; let id: String }
+    private var completedTurns = Set<Turn>()
     private let completion = DispatchSemaphore(value: 0)
 
-    public init(executable: URL, arguments: [String] = ["app-server"]) throws {
+    public init(executable: URL, arguments: [String] = ["app-server"], environment: [String: String]? = nil) throws {
         process.executableURL = executable
         process.arguments = arguments
+        if let environment { process.environment = environment }
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
         process.standardError = FileHandle.nullDevice
-        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] h in self?.ingest(h.availableData) }
         do { try process.run() } catch { throw AppServerError.launchFailed("进程无法启动") }
+        let output = stdoutPipe.fileHandleForReading
+        #if os(Windows)
+        WindowsPipeReader.start(output, whileOpen: { [weak self] in self?.isOpen == true }, ingest: { [weak self] in self?.ingest($0) })
+        #else
+        output.readabilityHandler = { [weak self] h in self?.ingest(h.availableData) }
+        #endif
     }
 
     deinit { close() }
+
+    private var isOpen: Bool { lock.lock(); defer { lock.unlock() }; return !didClose && !eof }
 
     public func request(_ method: String, params: [String: Any]? = nil, timeout: TimeInterval = 20) throws -> [String: Any] {
         guard Self.allowedMethods.contains(method) else { throw AppServerError.methodNotAllowed(method) }
         let sem = DispatchSemaphore(value: 0)
         lock.lock()
+        guard !eof, !didClose else { lock.unlock(); throw AppServerError.closed }
         let id = nextID; nextID += 1
         waiters[id] = sem
-        let closed = eof
         lock.unlock()
-        if closed { throw AppServerError.closed }
+        defer { lock.lock(); waiters[id] = nil; responses[id] = nil; lock.unlock() }
         var message: [String: Any] = ["id": id, "method": method]
         if let params { message["params"] = params }
         try send(message)
-        if sem.wait(timeout: .now() + timeout) == .timedOut {
-            lock.lock(); waiters[id] = nil; lock.unlock()
-            throw AppServerError.timeout(method)
-        }
+        guard sem.wait(timeout: .now() + timeout) == .success else { throw AppServerError.timeout(method) }
         lock.lock(); let response = responses.removeValue(forKey: id); lock.unlock()
         guard let response else { throw AppServerError.closed }
         if let error = response["error"] as? [String: Any] {
-            // Only a known, content-free reason is kept (raw server text may carry paths or ids).
-            let raw = (error["message"] as? String) ?? ""
-            throw AppServerError.rpc(code: error["code"].map { "\($0)" } ?? "?", message: raw.contains("active writer") ? "active writer" : "")
+            let code = (error["code"] as? Int32).map(String.init) ?? "?"
+            let raw = error["message"] as? String
+            // Only the original thread's known writer conflict qualifies. Never retain raw error text.
+            let threadId = params?["threadId"] as? String
+            let writer = method == "thread/resume" && code == "-32600" && threadId.map { raw == "thread \($0) already has an active writer" } == true
+            throw AppServerError.rpc(code: code, message: writer ? "active writer" : "")
         }
-        return (response["result"] as? [String: Any]) ?? [:]
+        guard let result = response["result"] as? [String: Any] else { throw AppServerError.malformed(method) }
+        return result
     }
 
     public func notify(_ method: String) throws {
@@ -218,31 +216,43 @@ public final class ContinuationClient: @unchecked Sendable {
         try send(["method": method])
     }
 
-    /// Waits for `turn/completed` of this turn (or the process to end, or the timeout).
+    /// Returns false on EOF or timeout; a terminal notification releases the process, not a claim of task success.
     public func waitForTurnCompleted(threadId: String, turnId: String, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            lock.lock(); let done = completedTurns.contains(turnId) || eof; lock.unlock()
-            if done { return true }
-            _ = completion.wait(timeout: .now() + 5)
+        let deadline = DispatchTime.now() + timeout
+        while true {
+            lock.lock()
+            let done = completedTurns.contains(Turn(thread: threadId, id: turnId)), closed = eof || didClose
+            lock.unlock()
+            if done || closed { return done }
+            if completion.wait(timeout: deadline) == .timedOut { return false }
         }
-        return false
     }
 
     public func close() {
+        lock.lock()
+        guard !didClose else { lock.unlock(); return }
+        didClose = true
+        lock.unlock()
+        #if !os(Windows)
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
-        try? stdinPipe.fileHandleForWriting.close()
+        #endif
+        ingest(Data())
         if process.isRunning {
             process.terminate()
-            let deadline = Date().addingTimeInterval(3)
-            while process.isRunning && Date() < deadline { usleep(20_000) }
+            let deadline = DispatchTime.now() + 3
+            while process.isRunning && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            #if !os(Windows)
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            #endif
         }
+        try? stdinPipe.fileHandleForWriting.close()
     }
 
     private func send(_ message: [String: Any]) throws {
         var data = try JSONSerialization.data(withJSONObject: message)
         data.append(0x0A)
+        writeLock.lock(); defer { writeLock.unlock() }
+        guard isOpen else { throw AppServerError.closed }
         do { try stdinPipe.fileHandleForWriting.write(contentsOf: data) } catch { throw AppServerError.closed }
     }
 
@@ -272,14 +282,12 @@ public final class ContinuationClient: @unchecked Sendable {
                 if w != nil { responses[id] = obj }
                 lock.unlock()
                 w?.signal()
-            } else if let method, let id = obj["id"] {
-                // Approvals and input requests are declined: a task that needs a new permission stops here.
-                _ = method
+            } else if method != nil, let id = obj["id"] {
+                // Decline every server-initiated request (including all approvals); never send a positive result.
                 try? send(["id": id, "error": ["code": -32601, "message": "declined by 5hSmoo auto-continue"]])
-            } else if method == "turn/completed",
-                      let params = obj["params"] as? [String: Any],
-                      let turn = params["turn"] as? [String: Any], let tid = turn["id"] as? String {
-                lock.lock(); completedTurns.insert(tid); lock.unlock()
+            } else if method == "turn/completed", let params = obj["params"] as? [String: Any], let thread = params["threadId"] as? String,
+                      let turn = params["turn"] as? [String: Any], let id = turn["id"] as? String {
+                lock.lock(); completedTurns.insert(Turn(thread: thread, id: id)); lock.unlock()
                 completion.signal()
             }
         }

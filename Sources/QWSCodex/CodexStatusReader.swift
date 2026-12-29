@@ -1,4 +1,6 @@
-#if !os(Windows)
+#if os(Windows)
+import WinSDK
+#else
 import CryptoKit
 #endif
 import Foundation
@@ -38,13 +40,22 @@ public enum CodexParsing {
 
     public static func tag(_ value: String?, salt: String) -> String? {
         #if os(Windows)
-        // The read-only preview has no history or account binding. Do not derive an identifier.
-        return nil
+        // A quota-only status call supplies no install salt and does not need any identifier.
+        guard !salt.isEmpty, let value, !value.isEmpty,
+              value == value.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        var bytes = Array((salt + ":" + value).utf8)
+        guard let size = ULONG(exactly: bytes.count) else { return nil }
+        var algorithm: BCRYPT_ALG_HANDLE?
+        let opened = "SHA256".withCString(encodedAs: UTF16.self) { BCryptOpenAlgorithmProvider(&algorithm, $0, nil, 0) }
+        guard opened == 0, let algorithm else { return nil }
+        defer { _ = BCryptCloseAlgorithmProvider(algorithm, 0) }
+        var digest = [UInt8](repeating: 0, count: 32)
+        guard BCryptHash(algorithm, nil, 0, &bytes, size, &digest, 32) == 0 else { return nil }
         #else
         guard let value, !value.isEmpty else { return nil }
         let digest = SHA256.hash(data: Data((salt + ":" + value).utf8))
-        return digest.prefix(5).map { String(format: "%02x", $0) }.joined()
         #endif
+        return digest.prefix(5).map { String(format: "%02x", $0) }.joined()
     }
 
     // Only protocol categories may cross the Windows preview's JSON/UI boundary. An unknown provider
@@ -129,20 +140,28 @@ public enum CodexStatusReader {
     /// `count` reads `interval` seconds apart within one app-server session (for floating-reset confirmation).
     public static func readSeries(runtime: CodexRuntime, salt: String, clientVersion: String, count: Int,
                                   interval: TimeInterval, timeout: TimeInterval = 20) throws -> [CodexStatus] {
+        #if os(Windows)
+        let client = try AppServerClient(executable: URL(fileURLWithPath: runtime.path),
+                                         environment: CodexExecSender.subscriptionEnvironment(ProcessInfo.processInfo.environment))
+        #else
         let client = try AppServerClient(executable: URL(fileURLWithPath: runtime.path))
+        #endif
         defer { client.close() }
         _ = try client.request("initialize", params: [
             "clientInfo": ["name": clientName, "title": "5hSmoo", "version": clientVersion],
         ], timeout: timeout)
         try client.notify("initialized")
-        #if os(Windows)
-        let account = try client.request("account/read", params: ["refreshToken": false], timeout: timeout)
-        #else
+        #if !os(Windows)
         let account = try? client.request("account/read", params: ["refreshToken": false], timeout: timeout)
         #endif
         var out: [CodexStatus] = []
         for i in 0..<max(1, count) {
             if i > 0 { Thread.sleep(forTimeInterval: interval) }
+            #if os(Windows)
+            // Account kind and plan must be fresh for *each* preflight reading, just like accountId
+            // (which comes only from this usage snapshot; never substitute account/read.userId or email).
+            let account = try client.request("account/read", params: ["refreshToken": false], timeout: timeout)
+            #endif
             // excludeResetCreditDetails: background-style read; supportsLunaReserve deliberately omitted.
             let limits = try client.request("account/rateLimits/read", params: ["excludeResetCreditDetails": true], timeout: timeout)
             let reading = CodexParsing.reading(rateLimits: limits, account: account, readAt: Date(), salt: salt)

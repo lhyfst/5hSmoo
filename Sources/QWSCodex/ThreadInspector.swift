@@ -23,9 +23,29 @@ public struct ThreadSummary: Equatable, Sendable {
 
 public enum ThreadParsing {
     static func date(_ any: Any?) -> Date? {
-        guard let n = CodexParsing.number(any) else { return nil }
+        guard let n = CodexParsing.number(any), n.isFinite else { return nil }
         // Seconds since epoch (milliseconds would be > 1e12).
-        return Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n)
+        let seconds = n > 1e12 ? n / 1000 : n
+        return (0...253_402_300_799).contains(seconds) ? Date(timeIntervalSince1970: seconds) : nil
+    }
+
+    /// Only a local absolute directory can be the original workspace. In particular do not probe a UNC share or
+    /// interpret a drive-relative path against the tray's launch directory. Rust can return a verbatim drive path.
+    static func workspace(_ raw: String?) -> String? {
+        guard let raw, !raw.contains("\0") else { return nil }
+        #if os(Windows)
+        var path = raw.replacingOccurrences(of: "/", with: "\\")
+        if path.hasPrefix(#"\\?\"#) { path = String(path.dropFirst(4)) }
+        let bytes = Array(path.utf8.prefix(3))
+        guard bytes.count == 3, ((65...90).contains(bytes[0]) || (97...122).contains(bytes[0])),
+              bytes[1] == 58, bytes[2] == 92, !path.dropFirst(2).contains(":"),
+              !path.split(separator: "\\").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        while path.count > 3 && path.hasSuffix("\\") { path.removeLast() }
+        return path
+        #else
+        guard raw.hasPrefix("/") else { return nil }
+        return raw
+        #endif
     }
 
     static let maximumTurnDuration: TimeInterval = 10 * 3600
@@ -41,7 +61,10 @@ public enum ThreadParsing {
     static func errorCode(_ error: Any?) -> String? {
         guard let err = error as? [String: Any] else { return nil }
         if let info = err["codexErrorInfo"] as? String { return info }
-        if let info = err["codexErrorInfo"] as? [String: Any] { return info.keys.sorted().first ?? "other" }
+        if let info = err["codexErrorInfo"] as? [String: Any], info.count == 1, let key = info.keys.first {
+            // usageLimitExceeded is a string in 0.180. Never interpret an unknown object payload as authorization.
+            return key == "usageLimitExceeded" ? "other" : key
+        }
         return "message_only"
     }
 

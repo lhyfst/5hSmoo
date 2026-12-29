@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 public struct SendResult: Equatable, Sendable {
     public enum Exit: String, Sendable {
@@ -58,24 +61,60 @@ public struct CodexExecSender: AnchorSender {
     public var arguments: [String] {
         var args = ["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check",
                     "-s", "read-only", "--json", "--color", "never", "-C", workingDirectory]
+        #if os(Windows)
+        // Codex otherwise chooses api.openai.com when auth changes to an API key between the
+        // last quota check and exec. Pin its native subscription endpoint; don't force a login
+        // method (Codex can log the user out on a mismatch).
+        args += ["-c", "model_provider=\"openai\"", "-c", "openai_base_url=\"https://chatgpt.com/backend-api/codex\""]
+        #endif
         if let model, !model.isEmpty { args += ["-m", model] }
         args.append(CodexExecSender.prompt)
         return args
     }
 
-    public var environment: [String: String] {
-        var env = baseEnvironment.filter { !CodexExecSender.strippedEnvironment.contains($0.key) }
+    public var environment: [String: String] { Self.subscriptionEnvironment(baseEnvironment) }
+
+    static func subscriptionEnvironment(_ base: [String: String]) -> [String: String] {
+        #if os(Windows)
+        // Default-deny credentials, endpoint overrides and alternate app-server selectors, including
+        // future names. Keep Windows process/profile paths, the selected Codex home and test controls.
+        let system: Set<String> = ["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATH", "PATHEXT", "COMSPEC",
+                                   "TEMP", "TMP", "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+                                   "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES", "LANG", "TZ", "CODEX_HOME"]
+        var env: [String: String] = [:]
+        for (key, value) in base {
+            let name = key.uppercased()
+            if system.contains(name) || name.hasPrefix("QWS_") {
+                // Foundation otherwise reinserts its own differently cased Path into the environment.
+                env[name == "PATH" ? "Path" : name] = value
+            }
+        }
+        return env
+        #else
+        var env = base.filter { !CodexExecSender.strippedEnvironment.contains($0.key) }
         let path = env["PATH"] ?? ""
         if !path.split(separator: ":").contains("/usr/bin") {
             env["PATH"] = path.isEmpty ? "/usr/bin:/bin:/usr/sbin:/sbin" : path + ":/usr/bin:/bin:/usr/sbin:/sbin"
         }
         return env
+        #endif
     }
 
     public var commandLine: [String] { [executable] + arguments }
 
     public func send(timeout: TimeInterval) -> SendResult {
         let started = Date()
+        #if os(Windows)
+        // The store creates this directory, but another program could have populated or replaced it.
+        // Do not clear it, follow a reparse point or launch anything from it in that case.
+        let dir = workingDirectory.replacingOccurrences(of: "/", with: "\\")
+        let flags = dir.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        guard flags != DWORD.max, flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0,
+              flags & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) == 0,
+              (try? FileManager.default.contentsOfDirectory(atPath: workingDirectory).isEmpty) == true,
+              !executable.isEmpty, CodexRuntimeLocator.candidates(configured: executable, environment: [:]).first != nil,
+              !arguments.contains(where: { $0.contains("\0") }) else { return SendResult(exit: .launchFailed) }
+        #endif
         let output: BoundedProcess.Output
         do {
             output = try BoundedProcess.run(executable: executable, arguments: arguments, environment: environment,
@@ -130,6 +169,42 @@ enum BoundedProcess {
         process.standardOutput = out
         process.standardError = err
 
+        #if os(Windows)
+        guard timeout.isFinite, timeout > 0 else { throw AppServerError.timeout("process") }
+        try process.run()
+        let deadline = DispatchTime.now() + timeout
+        var stopDrainingAt: DispatchTime?
+        var timedOut = false
+        var outOpen = true, errOpen = true
+        var outData = Data(), errData = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        // Interleave nonblocking reads with a clock check. Even after either capture fills we
+        // continue draining both pipes, so a verbose child cannot starve stderr or defeat timeout.
+        func drain(_ handle: FileHandle, _ open: inout Bool, _ capture: inout Data) -> Bool {
+            guard open else { return false }
+            guard let chunk = WindowsPipeReader.next(handle, buffer: &buffer) else { open = false; return false }
+            capture.append(chunk.prefix(maxCapture - capture.count))
+            return !chunk.isEmpty
+        }
+        while true {
+            let gotOut = drain(out.fileHandleForReading, &outOpen, &outData)
+            let gotErr = drain(err.fileHandleForReading, &errOpen, &errData)
+            let now = DispatchTime.now()
+            let running = process.isRunning
+            if !running && !outOpen && !errOpen { break }
+            if stopDrainingAt == nil {
+                if !running { stopDrainingAt = now + 1 } // A descendant may have inherited a writer.
+                else if now >= deadline {
+                    timedOut = true
+                    process.terminate() // Foundation uses TerminateProcess, not POSIX signals.
+                    stopDrainingAt = now + 1
+                }
+            } else if let end = stopDrainingAt, now >= end { timedOut = true; break }
+            if !gotOut && !gotErr { Thread.sleep(forTimeInterval: 0.005) }
+        }
+        return Output(status: process.isRunning ? -1 : process.terminationStatus,
+                      stdout: String(decoding: outData, as: UTF8.self), stderr: String(decoding: errData, as: UTF8.self), timedOut: timedOut)
+        #else
         let lock = NSLock()
         var outData = Data(), errData = Data()
         out.fileHandleForReading.readabilityHandler = { h in

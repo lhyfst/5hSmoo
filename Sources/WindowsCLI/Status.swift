@@ -13,7 +13,7 @@ func status(offline: Bool) -> Reply {
                     "resetsAt": w.resetsAt.map(iso.string(from:)) as Any? ?? NSNull()] as Object
         }
         var fields: Object = ["offline": offline, "source": reading == nil ? "none" : "live",
-                              "readError": error as Any? ?? NSNull(), "automation": ["canSend": false]]
+                              "readError": error as Any? ?? NSNull(), "automation": ["scope": "status", "canSend": false] as Object]
         var text: String
         if let reading {
             fields["reading"] = ["readAt": iso.string(from: reading.readAt), "short": window(reading.short), "weekly": window(reading.weekly)] as Object

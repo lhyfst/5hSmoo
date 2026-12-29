@@ -2,7 +2,7 @@ name: Windows x64 preview
 
 on:
   push:
-    branches: [feat/windows-cli, main]
+    branches: [feat/windows-cli, feat/windows-automation, main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -49,9 +49,9 @@ jobs:
           $tray = Join-Path $env:RUNNER_TEMP 'tray publish'
           dotnet publish Windows/Tray/5hSmoo.Tray.csproj -c Release -r win-x64 --self-contained true "-p:Version=$version" -o $tray
           ./scripts/package_windows.ps1 -SwiftBin $bin -TrayBin $tray -OutDir (Join-Path $env:RUNNER_TEMP 'distribution')
-      - name: Exercise the extracted CLI, GUI and read-only protocol before upload
+      - name: Test the extracted CLI, GUI, scheduled openings and continuation with isolated fixtures
         shell: pwsh
-        run: ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'distribution/5hSmoo-Windows-x64.zip')
+        run: ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'distribution/5hSmoo-Windows-x64.zip') -Automation
       - name: Run Windows unit tests (including ACLs and cross-process locks)
         if: ${{ !cancelled() && steps.cli.outcome == 'success' }}
         shell: pwsh
@@ -78,7 +78,7 @@ jobs:
     name: Run the downloaded ZIP on a fresh Windows machine
     needs: build
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,7 +89,7 @@ jobs:
           path: ${{ runner.temp }}/downloaded
       - name: Run without provisioning the build toolchain
         shell: pwsh
-        run: ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'downloaded/5hSmoo-Windows-x64.zip')
+        run: ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'downloaded/5hSmoo-Windows-x64.zip') -Automation
 
   retest-delivered:
     name: Retest the exact previously delivered ZIP on Windows Server 2022

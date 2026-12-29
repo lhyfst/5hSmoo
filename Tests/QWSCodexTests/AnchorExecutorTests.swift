@@ -145,6 +145,21 @@ final class AnchorExecutorTests: XCTestCase {
         cal.date(from: DateComponents(year: 2027, month: 1, day: day, hour: h, minute: m))!
     }
 
+    func testClosedSchedulerHostAndChangedOccurrenceNeverSend() throws {
+        try enableAutomation(profile: RefreshProfile(name: "QA", refreshTimes: [LocalTime(10)]))
+        let w = world!
+        // The host closes while collecting the two readings.
+        let stopped = executor().run(trigger: .scheduled, expectedTarget: at(10), authorized: { _ in w.readCount < 2 })
+        XCTAssertEqual(stopped.reason.code, "executor.authorization_changed")
+        XCTAssertNil(stopped.attempt)
+        XCTAssertEqual(sender.sends, 0)
+        world.now = at(5)
+        let wrong = executor().run(trigger: .scheduled, expectedTarget: at(11))
+        XCTAssertEqual(wrong.reason.code, "executor.slot_changed")
+        XCTAssertTrue(store.loadAnchorLedger().attempts.isEmpty)
+        XCTAssertEqual(sender.sends, 0)
+    }
+
     // MARK: Review 12-26 P0 regressions
 
     /// P0: pausing, switching automation off or changing the plan during the ~25 s of pre-send reads must cancel.
@@ -519,6 +534,7 @@ final class AnchorExecutorTests: XCTestCase {
     }
 }
 
+#if !os(Windows) // POSIX shell fixtures; Windows exercises the packaged sender against a native test executable.
 final class CodexExecSenderTests: XCTestCase {
     var dir: URL!
 
@@ -603,3 +619,4 @@ final class CodexExecSenderTests: XCTestCase {
         XCTAssertEqual(missing.exit, .launchFailed)
     }
 }
+#endif

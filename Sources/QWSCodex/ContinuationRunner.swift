@@ -8,6 +8,7 @@ struct ContinuationRunner {
     let gateway: ThreadGateway
     let reader: QuotaReader
     let now: @Sendable () -> Date
+    var transportAuthorized: @Sendable () -> Bool = { true }
 
     enum Outcome {
         case ordinary                    // no eligible task; normal opening is still safe
@@ -33,11 +34,12 @@ struct ContinuationRunner {
                   reserveOpening: () -> Bool) -> Outcome {
         let cancelled = Reason("continue.cancelled", tr("开窗时点、设置或额度已变化，本次不再发送", "The opening time, settings or quota changed; nothing further will be sent"))
         let ledgerError = Reason("continue.ledger_corrupt", tr("无法核对续跑记录，本次不发送", "Cannot verify the continuation record; nothing will be sent"))
-        guard let tag = idle.accountTag, let ledger = try? store.loadContinuationLedgerChecked() else { return .stop(ledgerError) }
+        guard transportAuthorized() else { return .stop(cancelled) }
+        guard let tag = idle.accountTag, let salt = try? store.installSalt(), let ledger = try? store.loadContinuationLedgerChecked() else { return .stop(ledgerError) }
         // Listing/rechecking can be slow. Recheck the grants, deadline, current login and quota immediately before
         // every send (including the tiny fallback). Once our first turn starts, its window need no longer be idle.
         func canStillSend(requireIdle: Bool) -> Bool {
-            guard let status = (try? reader.read(count: 1, interval: 0))?.last,
+            guard transportAuthorized(), let status = (try? reader.read(count: 1, interval: 0))?.last,
                   let current = try? store.load(), current.dispatchSignature == config.dispatchSignature else { return false }
             let time = now(), r = status.reading, elapsed = time.timeIntervalSince(opening)
             guard (0...TargetTimesStrategy.onTimeGrace).contains(elapsed),
@@ -55,7 +57,7 @@ struct ContinuationRunner {
                   case .anchorNow(let decision) = strategy.decide(context),
                   Self.markedOpening(config: current, decision: decision) == opening else { return false }
             let view = WindowClassifier.classify(latest: r, previous: idle)
-            return view.phase == .unanchored || (!requireIdle && view.phase == .active)
+            return transportAuthorized() && (view.phase == .unanchored || (!requireIdle && view.phase == .active))
         }
 
         func ordinaryIfSafe() -> Outcome { canStillSend(requireIdle: true) ? .ordinary : .stop(cancelled) }
@@ -87,7 +89,12 @@ struct ContinuationRunner {
                 guard let failed = c.lastTurnId, let ended = c.lastTurnEndedAt,
                       now().timeIntervalSince(ended) <= Double(hours) * 3600 else { skip("continue.outside_window"); continue }
                 guard let latest = try? gateway.lastTurn(threadId: c.threadId), latest == c else { skip("continue.changed_meanwhile"); continue }
-                if let cwd = c.cwd, !FileManager.default.fileExists(atPath: cwd) { skip("continue.workspace_missing"); continue }
+                func workspacePresent() -> Bool {
+                    guard let cwd = c.cwd else { return false }
+                    var dir: ObjCBool = false
+                    return FileManager.default.fileExists(atPath: cwd, isDirectory: &dir) && dir.boolValue
+                }
+                guard workspacePresent() else { skip("continue.workspace_missing"); continue }
                 guard canStillSend(requireIdle: started == 0), now().timeIntervalSince(ended) <= Double(hours) * 3600 else {
                     skip("continue.cancelled"); blocked = cancelled; break
                 }
@@ -105,15 +112,18 @@ struct ContinuationRunner {
                     guard updated.records.contains(where: { $0.id == record.id }) else { skip("continue.already_handled"); continue }
                 } catch { blocked = ledgerError; uncertain = true; break }
                 do {
-                    let id = try gateway.startContinuation(threadId: c.threadId, text: ContinuationPlanner.message, clientMessageId: record.id) {
-                        // Resuming a thread (or handing it to its desktop owner) also takes time: the user
-                        // may already have continued or completed it since the first thread re-check.
-                        (try? gateway.lastTurn(threadId: c.threadId)) == c
-                            && canStillSend(requireIdle: started == 0) && now().timeIntervalSince(ended) <= Double(hours) * 3600
+                    let receipt = try gateway.startContinuation(threadId: c.threadId, text: ContinuationPlanner.message, clientMessageId: record.id,
+                                                                account: (tag, salt)) {
+                        // Re-read the original turn and grant after resume (or its active-writer refusal).
+                        transportAuthorized() && (try? gateway.lastTurn(threadId: c.threadId)) == c && workspacePresent()
+                            && canStillSend(requireIdle: started == 0) && now().timeIntervalSince(ended) <= Double(hours) * 3600 && transportAuthorized()
                     }
-                    // A queue receipt is not confirmation that a turn started. Like a timeout it occupies this turn.
-                    if id.hasPrefix("queued:") { record.status = .unverified; uncertain = true; skip("continue.unverified") }
-                    else { record.status = .started; record.newTurnId = id; started += 1 }
+                    switch receipt {
+                    case .queued:
+                        record.status = .unverified; record.note = "queued"; uncertain = true; skip("continue.unverified")
+                    case .started(let id):
+                        record.status = .started; record.newTurnId = id; started += 1
+                    }
                 } catch is ContinuationCancelled {
                     record.status = .failed; record.note = "cancelled"; blocked = cancelled; skip("continue.cancelled")
                 } catch AppServerError.rpc(let code, _) {

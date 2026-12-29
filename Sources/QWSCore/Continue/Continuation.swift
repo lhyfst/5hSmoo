@@ -185,22 +185,20 @@ public struct ExhaustionEvidence: Equatable, Sendable {
 
     /// Short windows that were seen exhausted, from readings of one account (pool codex, 300 minutes).
     public static func from(history: [HistorySample], accountTag: String) -> [ExhaustionEvidence] {
-        var out: [Int: ExhaustionEvidence] = [:]
-        for s in history.sorted(by: { $0.reading.readAt < $1.reading.readAt }) {
+        var out: [ExhaustionEvidence] = []
+        for s in history {
             let r = s.reading
-            guard r.accountTag == accountTag, r.pool == nil || r.pool == "codex",
+            guard r.accountTag == accountTag, r.pool == "codex", r.accountType == "chatgpt", r.planType == "plus",
                   let short = r.short, short.windowMinutes == 300, let reset = short.resetsAt, reset > r.readAt,
                   reset.timeIntervalSince(r.readAt) <= 300 * 60 + 5,
-                  (99.5...100).contains(short.usedPercent) else { continue }
-            let key = Int(reset.timeIntervalSince1970 / 60)
-            if out[key] != nil { continue }
+                  short.usedPercent == 100 else { continue }
             let weeklyRoom = r.weekly.map { w in
                 w.windowMinutes == QuotaEvidence.supportedWeeklyMinutes && (0..<99.5).contains(w.usedPercent)
                     && (w.resetsAt.map { $0 > r.readAt && $0.timeIntervalSince(r.readAt) <= 7 * 86_400 + 3600 } ?? false)
             } ?? false
-            out[key] = ExhaustionEvidence(accountTag: accountTag, windowReset: reset, seenAt: r.readAt, weeklyHadRoom: weeklyRoom)
+            out.append(ExhaustionEvidence(accountTag: accountTag, windowReset: reset, seenAt: r.readAt, weeklyHadRoom: weeklyRoom))
         }
-        return out.values.sorted { $0.windowReset < $1.windowReset }
+        return out.sorted { $0.windowReset < $1.windowReset }
     }
 }
 
@@ -244,23 +242,29 @@ public enum ContinuationPlanner {
             guard ended >= from, ended < recovery.recoveredAt else { skip("continue.outside_window"); continue }
             if ledger.isOwnTurn(account: recovery.accountTag, thread: c.threadId, turn: turn) { skip("continue.own_continuation"); continue }
             if ledger.answered(account: recovery.accountTag, thread: c.threadId, turn: turn) { skip("continue.already_handled"); continue }
+            // A queue receipt/timeout or crash can leave us without our new turn ID. A different last ID
+            // is not proof the user started it; do not chain another continuation on that thread.
+            if ledger.records.contains(where: { $0.accountTag == recovery.accountTag && $0.threadId == c.threadId &&
+                $0.occupies && $0.newTurnId == nil }) { skip("continue.unverified"); continue }
             if ledger.refusals(account: recovery.accountTag, thread: c.threadId, turn: turn) >= ContinuationLedger.maxRefusals {
                 skip("continue.refused_repeatedly"); continue
             }
             // Attribution: the same identity's 5-hour window was seen exhausted around the interruption, with weekly
             // room left (otherwise it was the weekly limit, which this recovery does not lift).
-            let match = evidence.first { e in
-                e.accountTag == recovery.accountTag
-                    && e.windowReset > ended.addingTimeInterval(-60)
-                    && e.windowReset <= recovery.recoveredAt.addingTimeInterval(120)
-                    && e.seenAt <= ended.addingTimeInterval(15 * 60)
-                    && e.windowReset.timeIntervalSince(ended) <= 5 * 3600 + 120
+            let matches = evidence.filter { e in
+                e.accountTag == recovery.accountTag && e.windowReset == recovery.exhaustedWindowReset
+                    && ended < e.windowReset && e.windowReset.timeIntervalSince(ended) <= 5 * 3600
+                    && abs(e.seenAt.timeIntervalSince(ended)) <= 15 * 60
             }
-            guard let m = match else { skip("continue.no_evidence"); continue }
-            guard m.weeklyHadRoom else { skip("continue.weekly_limit"); continue }
+            guard !matches.isEmpty else { skip("continue.no_evidence"); continue }
+            guard matches.allSatisfy(\.weeklyHadRoom) else { skip("continue.weekly_limit"); continue }
             if let cwd = c.cwd {
-                if usedWorkspaces.contains(cwd) { skip("continue.workspace_conflict"); continue }
-                usedWorkspaces.insert(cwd)
+                #if os(Windows)
+                let key = cwd.replacingOccurrences(of: "/", with: "\\").lowercased()
+                #else
+                let key = cwd
+                #endif
+                guard usedWorkspaces.insert(key).inserted else { skip("continue.workspace_conflict"); continue }
             }
             out.append(.start(c))
         }

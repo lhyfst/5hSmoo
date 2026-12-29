@@ -135,8 +135,9 @@ public final class AnchorExecutor: @unchecked Sendable {
     }
 
     /// Runs once and records the outcome in the debugging log.
-    public func run(trigger: AnchorTrigger, dryRun: Bool = false) -> AnchorRunResult {
-        let result = runOnce(trigger: trigger, dryRun: dryRun)
+    public func run(trigger: AnchorTrigger, dryRun: Bool = false, expectedTarget: Date? = nil,
+                    authorized: @escaping @Sendable (Bool) -> Bool = { _ in true }) -> AnchorRunResult {
+        let result = runOnce(trigger: trigger, dryRun: dryRun, expectedTarget: expectedTarget, authorized: authorized)
         let who = trigger == .manual ? "手动" : "自动"
         switch result {
         case .attempted(let a, _):
@@ -149,7 +150,10 @@ public final class AnchorExecutor: @unchecked Sendable {
         return result
     }
 
-    private func runOnce(trigger: AnchorTrigger, dryRun: Bool) -> AnchorRunResult {
+    private func runOnce(trigger: AnchorTrigger, dryRun: Bool, expectedTarget: Date?,
+                         authorized: @escaping @Sendable (Bool) -> Bool) -> AnchorRunResult {
+        let revoked = Reason("executor.authorization_changed", tr("授权或托盘状态已改变，本次不发送", "Authorization or scheduler lifetime changed; nothing sent"))
+        guard authorized(false) else { return .skipped(revoked, nil) }
         var config: AppConfig
         do { config = try store.load() } catch {
             return .skipped(Reason("executor.config", "\(error)"), nil)
@@ -297,6 +301,10 @@ public final class AnchorExecutor: @unchecked Sendable {
             let hint = ["window_idle", "user_opened"].contains(failure.id) ? idleHint.map { "。" + $0 } ?? "" : ""
             return .skipped(Reason("preflight.\(failure.id)", failure.message + hint), preflight)
         }
+        if let expectedTarget, target != expectedTarget || preflight.decision?.code != "targets.anchor_on_time" {
+            return .skipped(Reason("executor.slot_changed", tr("已错过原定开窗，不补发", "The original opening was missed; not sending")), preflight)
+        }
+        guard authorized(false) else { return .skipped(revoked, preflight) }
         if dryRun { return .dryRun(preflight) }
 
         // The two reads take ~25 s; the user may have paused, switched off or changed the plan meanwhile.
@@ -332,7 +340,9 @@ public final class AnchorExecutor: @unchecked Sendable {
             guard let gateway = continuationGateway else {
                 return .skipped(Reason("continue.unavailable", tr("续跑通道不可用，本次不发送", "Continuation unavailable; nothing will be sent")), preflight)
             }
-            let runner = ContinuationRunner(store: store, gateway: gateway, reader: reader, now: now)
+            guard authorized(true) else { return .skipped(revoked, preflight) }
+            let runner = ContinuationRunner(store: store, gateway: gateway, reader: reader, now: now,
+                                            transportAuthorized: { authorized(true) })
             switch runner.dispatch(config: config, opening: opening, idle: latest.reading,
                                    previouslyHandled: ledger.handledTargets(for: accountTag), reserveOpening: {
                 attempt.reasonCode = "continue.at_opening"
@@ -348,8 +358,13 @@ public final class AnchorExecutor: @unchecked Sendable {
         let result: SendResult
         if let continuationResult { result = continuationResult }
         else {
+            guard authorized(false) else { return .skipped(revoked, preflight) }
             guard reserve() else {
                 return .skipped(Reason("executor.ledger", tr("无法写入开窗记录，未发送", "Could not write the open-window record; not sent")), preflight)
+            }
+            guard authorized(false) else {
+                _ = try? store.updateAnchorLedger { $0.update(attempt.id) { $0.status = .failed; $0.note = "cancelled" } }
+                return .skipped(revoked, preflight)
             }
             result = sender.send(timeout: timing.sendTimeout)
         }

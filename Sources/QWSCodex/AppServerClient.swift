@@ -2,6 +2,34 @@ import Dispatch
 import Foundation
 #if os(Windows)
 import WinSDK
+
+/// Single reader per handle. Reading only already available bytes avoids corelibs waiting for
+/// a full buffer; consumers can cancel even when a descendant inherits the pipe's writing end.
+internal enum WindowsPipeReader {
+    /// nil = closed, empty = still open but no bytes, otherwise a bounded chunk.
+    static func next(_ handle: FileHandle, buffer: inout [UInt8]) -> Data? {
+        var available: DWORD = 0
+        guard PeekNamedPipe(handle._handle, nil, 0, nil, &available, nil) else { return nil }
+        guard available > 0 else { return Data() }
+        var count: DWORD = 0
+        let read = buffer.withUnsafeMutableBytes {
+            ReadFile(handle._handle, $0.baseAddress, min(available, DWORD($0.count)), &count, nil)
+        }
+        return read && count > 0 ? Data(buffer.prefix(Int(count))) : nil
+    }
+
+    /// Delivers all available bytes before EOF (one final empty Data), including for fast-exiting children.
+    static func start(_ handle: FileHandle, whileOpen: @escaping @Sendable () -> Bool,
+                      ingest: @escaping @Sendable (Data) -> Void) {
+        DispatchQueue.global(qos: .utility).async {
+            var buffer = [UInt8](repeating: 0, count: 8192)
+            while whileOpen(), let data = next(handle, buffer: &buffer) {
+                if data.isEmpty { Thread.sleep(forTimeInterval: 0.01) } else { ingest(data) }
+            }
+            ingest(Data())
+        }
+    }
+}
 #endif
 
 public enum AppServerError: Error, CustomStringConvertible, Equatable {
@@ -78,24 +106,8 @@ public final class AppServerClient: @unchecked Sendable {
         }
         let output = stdoutPipe.fileHandleForReading
         #if os(Windows)
-        // corelibs read(upToCount:) may wait for the entire count. Read only bytes already in
-        // the pipe, on a single reader; even a descendant holding stdout open cannot strand it.
-        // Drain stdout before signaling EOF, including replies buffered by a fast-exiting child.
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            var bytes = [UInt8](repeating: 0, count: 8192)
-            while self?.isOpen == true {
-                var available: DWORD = 0
-                guard PeekNamedPipe(output._handle, nil, 0, nil, &available, nil) else { break }
-                if available == 0 { Thread.sleep(forTimeInterval: 0.01); continue }
-                var count: DWORD = 0
-                let read = bytes.withUnsafeMutableBytes { buf in
-                    ReadFile(output._handle, buf.baseAddress, min(available, DWORD(buf.count)), &count, nil)
-                }
-                guard read, count > 0 else { break }
-                self?.ingest(Data(bytes.prefix(Int(count))))
-            }
-            self?.ingest(Data())
-        }
+        WindowsPipeReader.start(output, whileOpen: { [weak self] in self?.isOpen == true },
+                                ingest: { [weak self] in self?.ingest($0) })
         #else
         output.readabilityHandler = { [weak self] handle in self?.ingest(handle.availableData) }
         #endif

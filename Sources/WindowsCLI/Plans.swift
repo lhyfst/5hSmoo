@@ -3,7 +3,7 @@ import QWSCore
 
 private func profileJSON(_ p: RefreshProfile) -> Object {
     ["id": p.id, "name": p.name, "workBlocks": p.workBlocks.map { ["start": $0.start.description, "end": $0.end.description] },
-     "openingTimes": p.openingTimes.map(\.description)]
+     "openingTimes": p.openingTimes.map(\.description), "continueAt": p.continueAt.map(\.description)]
 }
 
 private func windows(_ p: RefreshProfile) -> [[String: String]] {
@@ -13,11 +13,13 @@ private func windows(_ p: RefreshProfile) -> [[String: String]] {
 private func describe(_ p: RefreshProfile) -> String {
     let blocks = p.workBlocks.isEmpty ? tr("无", "none") : PlanText.format(p.workBlocks)
     let openings = p.plannedWindows.sorted { $0.openTime < $1.openTime }.map { "\($0.openTime) → \($0.refreshTime)" }
+    let marks = p.continueAt.isEmpty ? tr("无", "none") : PlanText.format(p.continueAt)
     return "\(p.name) [\(p.id)]\n" + tr("工作时段：", "Work hours: ") + blocks + "\n"
-        + tr("计划开窗 → 刷新：", "Planned opening → reset: ") + (openings.isEmpty ? tr("无", "none") : openings.joined(separator: ", "))
+        + tr("计划开窗 → 刷新：", "Planned opening → reset: ") + (openings.isEmpty ? tr("无", "none") : openings.joined(separator: ", ")) + "\n"
+        + tr("标为续跑的开窗时刻：", "Openings marked for continuation: ") + marks
 }
 
-private func show(_ config: AppConfig, templates: Bool = false) -> Reply {
+private func show(_ config: AppConfig, store: ConfigStore, templates: Bool = false) -> Reply {
     let profiles = templates ? config.selectableProfiles : config.effectiveProfiles
     let templateID = templates ? config.standardDayTemplate?.id : nil
     let active = config.activeProfile
@@ -30,8 +32,12 @@ private func show(_ config: AppConfig, templates: Bool = false) -> Reply {
         (p.id == active?.id ? "* " : "") + describe(p) + (p.id == templateID ? tr("（未选择的内置模板）", " (built-in template, not selected)") : "")
     }
     let text = lines.isEmpty ? tr("尚无计划。可手动预览，或使用 smoo profile use standard-day 选择模板。", "No plan yet. Preview your own times or select the template with smoo profile use standard-day.") : lines.joined(separator: "\n\n")
-    return Reply(["revision": config.revision, "profiles": entries, "activeProfileID": active?.id as Any? ?? NSNull(),
-                  "windows": active.map(windows) ?? []], text + "\n" + tr("修订号：", "Revision: ") + String(config.revision))
+    let grants = grantSummary(config, store: store)
+    var fields = grants.fields
+    fields["profiles"] = entries
+    fields["activeProfileID"] = active?.id as Any? ?? NSNull()
+    fields["windows"] = active.map(windows) ?? []
+    return Reply(fields, text + "\n" + grants.text)
 }
 
 private func result(_ p: RefreshProfile, revision: Int, applied: Bool, title: String) -> Reply {
@@ -39,7 +45,7 @@ private func result(_ p: RefreshProfile, revision: Int, applied: Bool, title: St
           "\(title) (\(tr("修订号", "revision")) \(revision))\n" + describe(p))
 }
 
-private func checkRevision(_ expected: Int?, _ config: AppConfig) throws {
+func checkRevision(_ expected: Int?, _ config: AppConfig) throws {
     if let expected, expected != config.revision { throw StoreError.revisionConflict(expected: expected, actual: config.revision) }
 }
 
@@ -58,11 +64,15 @@ private func parseBlocks(_ raw: String) throws -> [FocusBlock] {
     }
     return parsed.blocks
 }
-private func parseOpen(_ raw: String) throws -> [LocalTime] {
+private func parseTimes(_ raw: String, option: String) throws -> [LocalTime] {
     if raw == "none" { return [] }
     let parsed = PlanText.parseTimes(raw)
+    let code = option == "--open" ? "plan.invalid_open" : "plan.invalid_continue_at"
     guard matchesList(raw, item: clock), !parsed.times.isEmpty, parsed.invalid.isEmpty else {
-        throw CLIError(2, "plan.invalid_open", tr("--open 需为 00:00–23:59 的时刻列表，或 none。", "Use --open with opening times from 00:00 to 23:59, or none."))
+        throw CLIError(2, code, tr("\(option) 需为 00:00–23:59 的时刻列表，或 none。", "Use \(option) with times from 00:00 to 23:59, or none."))
+    }
+    if option == "--continue-at", Set(parsed.times).count != parsed.times.count {
+        throw CLIError(2, code, tr("--continue-at 中的时刻不能重复。", "Times in --continue-at must be distinct."))
     }
     return parsed.times
 }
@@ -72,15 +82,18 @@ func plan(_ args: [String]) throws -> Reply {
     switch args.first {
     case "show":
         guard rest.isEmpty else { throw CLIError.unexpected }
-        return try show(makeStore().load())
+        let store = try makeStore()
+        return try show(store.load(), store: store)
     case "recommend", "preview", "apply":
         let recommend = args.first == "recommend", apply = args.first == "apply"
-        let opts = try Options(rest, allowing: recommend ? ["--blocks"] : ["--blocks", "--open", "--name", "--expect-revision"])
-        guard recommend || opts["--blocks"] != nil || opts["--open"] != nil || opts["--name"] != nil else {
+        let opts = try Options(rest, allowing: recommend ? ["--blocks"] : ["--blocks", "--open", "--continue-at", "--name", "--expect-revision"])
+        guard recommend || opts["--blocks"] != nil || opts["--open"] != nil || opts["--continue-at"] != nil || opts["--name"] != nil else {
             throw CLIError(2, "plan.no_changes", tr("请至少指定一个修改。", "Specify at least one change."))
         }
         let expected = try opts.expectedRevision()
-        let blocks = try opts["--blocks"].map(parseBlocks), openings = try opts["--open"].map(parseOpen)
+        let blocks = try opts["--blocks"].map(parseBlocks)
+        let openings = try opts["--open"].map { try parseTimes($0, option: "--open") }
+        let marks = try opts["--continue-at"].map { try parseTimes($0, option: "--continue-at") }
         let store = try makeStore(), config = try store.load()
         try checkRevision(expected, config)
         var p = config.activeProfile ?? RefreshProfile(id: "manual", name: tr("我的方案", "My plan"))
@@ -92,6 +105,12 @@ func plan(_ args: [String]) throws -> Reply {
         }
         if let blocks { p = p.with(workBlocks: blocks) }
         if let openings { p = p.with(openingTimes: openings) }
+        if let marks {
+            guard Set(marks).isSubset(of: Set(p.openingTimes)) else {
+                throw CLIError(2, "plan.invalid_continue_at", tr("--continue-at 只能选择计划内的开窗时刻。", "--continue-at can only mark planned opening times."))
+            }
+            p.continueAt = marks
+        }
         // Match store validation in the preview, without creating the directory, lock or file.
         var preview = config
         preview.upsertProfile(p, activate: true)
@@ -107,7 +126,7 @@ func plan(_ args: [String]) throws -> Reply {
         if !apply { return result(p, revision: config.revision, applied: false, title: tr("预览，未保存", "Preview, not saved")) }
         // Always pin the snapshot used above, even if the caller omitted --expect-revision.
         let saved = try store.update(expectRevision: expected ?? config.revision, by: "windows-cli") { $0.upsertProfile(p, activate: true) }
-        return result(p, revision: saved.revision, applied: true, title: tr("已保存本地计划，不执行开窗", "Saved local plan; no openings will be sent"))
+        return result(p, revision: saved.revision, applied: true, title: tr("已保存本地计划，未更改授权", "Saved local plan; permissions unchanged"))
     default: throw CLIError.unexpected
     }
 }
@@ -116,7 +135,8 @@ func profileCommand(_ args: [String]) throws -> Reply {
     switch args.first {
     case "list":
         guard args.count == 1 else { throw CLIError.unexpected }
-        return try show(makeStore().load(), templates: true)
+        let store = try makeStore()
+        return try show(store.load(), store: store, templates: true)
     case "use":
         guard args.count >= 2, !args[1].hasPrefix("--") else { throw CLIError.missingValue }
         let target = args[1], expected = try Options(args.dropFirst(2), allowing: ["--expect-revision"]).expectedRevision()
@@ -127,7 +147,7 @@ func profileCommand(_ args: [String]) throws -> Reply {
             throw CLIError(2, "profile.not_found", tr("找不到该方案。请运行 smoo profile list。", "Plan not found. Run smoo profile list."))
         }
         let saved = try store.update(expectRevision: expected ?? c.revision, by: "windows-cli") { _ = $0.selectProfileOrTemplate(id: p.id) }
-        return show(saved)
+        return show(saved, store: store)
     default: throw CLIError.unexpected
     }
 }

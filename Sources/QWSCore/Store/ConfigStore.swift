@@ -32,6 +32,9 @@ public struct AutomationConsent: Codable, Equatable, Sendable {
     public var autoContinueHours: Int = 24
     /// When the user first turned auto-continue on (shown in the history; not a filter).
     public var autoContinueSince: Date? = nil
+    /// An imported schedule or an old platform's flags do not grant permission on this Windows installation.
+    public var windowsOpeningInstallation: String? = nil
+    public var windowsContinuationInstallation: String? = nil
 
     public init(backgroundRequests: Bool = false, launchAtLogin: Bool = false, notifications: Bool = false,
                 authorizedAccountTag: String? = nil, ruleVersion: Int = 0) {
@@ -52,6 +55,8 @@ public struct AutomationConsent: Codable, Equatable, Sendable {
         autoContinue = (try? c.decodeIfPresent(Bool.self, forKey: .autoContinue)) ?? false
         autoContinueHours = min(72, max(1, (try? c.decodeIfPresent(Int.self, forKey: .autoContinueHours)) ?? 24))
         autoContinueSince = try? c.decodeIfPresent(Date.self, forKey: .autoContinueSince)
+        windowsOpeningInstallation = try? c.decodeIfPresent(String.self, forKey: .windowsOpeningInstallation)
+        windowsContinuationInstallation = try? c.decodeIfPresent(String.self, forKey: .windowsContinuationInstallation)
     }
 
     /// Automatic opening is on under a rule the user has actually accepted.
@@ -431,6 +436,15 @@ public final class ConfigStore: @unchecked Sendable {
 
     /// Read-only fallback for display; writers use the checked read under the lock.
     public func loadState() -> RuntimeState { (try? readExistingState()) ?? RuntimeState() }
+
+    /// Evaluate Windows grants without creating a data directory, salt or schedule. Never expose the token in CLI output.
+    public func windowsGrants(for config: AppConfig) -> (opening: Bool, continuation: Bool) {
+        let a = config.automation
+        guard a.windowsOpeningInstallation != nil || a.windowsContinuationInstallation != nil,
+              let state = try? readExistingState(), !state.installSalt.isEmpty else { return (false, false) }
+        return (a.openingAccepted && a.windowsOpeningInstallation == state.installSalt,
+                a.autoContinue && a.autoContinueSince != nil && a.windowsContinuationInstallation == state.installSalt)
+    }
 
     /// The local salt used to turn the backend account id into an opaque tag. It must be the same for every read
     /// path and every process, from the very first read (review 12-26 v3: a temporary salt made the first and second
