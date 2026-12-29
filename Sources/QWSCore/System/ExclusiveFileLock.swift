@@ -28,8 +28,8 @@ public final class ExclusiveFileLock: @unchecked Sendable {
         #if os(Windows)
         // A synchronous, non-inheritable handle: LockFileEx waits in the kernel unless FAIL_IMMEDIATELY
         // is set. Share read/write so contenders can open the same file, but not delete/replace it.
-        let handle: HANDLE? = url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { return nil }
+        let handle: HANDLE? = try url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw StoreError.io("无法解析锁文件路径") }
             return String(cString: path).withCString(encodedAs: UTF16.self) {
                 CreateFileW($0, DWORD(GENERIC_READ | GENERIC_WRITE), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
                             nil, DWORD(OPEN_ALWAYS), DWORD(FILE_ATTRIBUTE_NORMAL), nil)

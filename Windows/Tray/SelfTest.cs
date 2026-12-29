@@ -47,6 +47,8 @@ internal static class SelfTest
             form.Shown += async (_, _) => {
                 try {
                     Check(form.HasLayout && !form.State.canSave, "main layout and initial controls");
+                    var missing = LocalCli.QuotaUnavailable("""{"error":{"code":"codex.unavailable","message":"synthetic-private"}}""").Message;
+                    Check(missing.Contains("QWS_CODEX") && !missing.Contains("synthetic-private"), "actionable missing runtime without provider text");
                     await form.RefreshQuota(true);
                     Check(form.State.quota.Contains("尚无") && !form.State.quota.Contains("synthetic"), "offline quota fallback");
                     await form.RefreshQuota(false);

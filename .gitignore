@@ -26,3 +26,6 @@ __pycache__/
 *.pfx
 *.p8
 5hSmoo-*.zip
+# Local .NET compiler and publish files (portable packages are built separately).
+Windows/Tray/bin/
+Windows/Tray/obj/

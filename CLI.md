@@ -2,7 +2,28 @@
 
 [English README](README.md) · [中文首页](README_zh.md)
 
-## First run · 从哪里开始
+## Windows x64
+
+Open PowerShell in the extracted folder containing **both** executables and their DLLs. `5hSmoo.exe` is the desktop app; `smoo.exe` is the CLI. No `PATH` change is needed. The preview never opens windows or resumes tasks. 在完整解压的程序目录打开 PowerShell，无需安装开发工具。以下命令都不会开窗或续跑。
+
+```powershell
+.\smoo.exe help
+.\smoo.exe status --offline --json
+.\smoo.exe plan show --json
+.\smoo.exe plan preview --blocks '08:00-12:00' --open '05:00' --json
+```
+
+| Windows commands / 命令 | Effect / 用途 |
+|---|---|
+| `help`, `version` | Add `--json` to any command. Use `$env:QWS_LANG = 'en'` for English CLI output. 所有命令均支持 JSON；命令行默认中文。 |
+| `status [--offline]` | Offline: no Codex call or cached reading (`source: none`). Live: reads quota without storing it. If discovery fails, set `$env:QWS_CODEX` to the absolute local path of your trusted, signed-in native `codex.exe`, not a `.cmd` shim. 离线无读数；实时查询不留历史。找不到 Codex 时，指定你已登录、可信的原生程序的本机绝对路径。 |
+| `plan show`, `plan recommend [--blocks LIST]` | Show the current plan, or suggest openings from work hours without saving. 查看现有方案，或按工作时段推荐，不写入。 |
+| `plan preview`, `plan apply` | Preview accepts `--blocks LIST`, `--open LIST`, `--name NAME` (`none` clears a list). To save, repeat the reviewed arguments with `apply --expect-revision N`, using the preview’s `revision`; on exit `3`, preview again. 预览后如需保存，用同一组参数和预览的修订号执行 `apply`；冲突时重新预览。 |
+| `profile list`, `profile use ID_OR_NAME [--expect-revision N]` | List plans and templates; `use` saves the selection. 列出或切换方案；`standard-day` 是可选模板。 |
+
+The GUI and CLI share `%LOCALAPPDATA%\5hSmoo` (`QWS_HOME` can override it with a private absolute local directory). 图形界面与 CLI 共用此计划目录。**The rest of this guide is for macOS only. 下文仅适用于 macOS。**
+
+## macOS first run · macOS 从哪里开始
 
 Installing `5hSmoo.app` does **not** add `smoo` to `PATH`. The bundled CLI shares the app’s plans and permissions. This example looks in `~/Applications`, then `/Applications`; set `SMOO` yourself if you use a different copy.
 

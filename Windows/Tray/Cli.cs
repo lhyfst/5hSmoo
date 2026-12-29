@@ -41,12 +41,32 @@ internal static class LocalCli
             await Task.WhenAll(output, errors, child.WaitForExitAsync(limit.Token)).WaitAsync(limit.Token);
             if (child.ExitCode == 3 && arguments[0] == "plan")
                 throw new UiError("计划已在别处修改。请重新载入，核对草稿后再预览。", conflict: true);
+            if (child.ExitCode == 4 && arguments[0] == "status")
+                throw QuotaUnavailable(await output);
             if (child.ExitCode != 0)
-                throw new UiError("命令未成功。请检查 Codex 登录或计划设置后重试。");
+                throw new UiError("命令未成功。请检查本机计划设置后重试。");
             return await output;
         } catch (Exception) when (limit.IsCancellationRequested && !stop.IsCancellationRequested) {
             throw new UiError("读取或保存超时；请稍后重试。");
         }
+    }
+
+    internal static UiError QuotaUnavailable(string json)
+    {
+        string? code = null;
+        try {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out var e) &&
+                e.ValueKind == JsonValueKind.Object && e.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String)
+                code = c.GetString();
+        } catch (JsonException) { }
+        return new UiError(code switch {
+            "codex.unavailable" => "未找到 Codex。请安装 Codex CLI，或将 QWS_CODEX 设为可信 codex.exe 的完整路径，再重新打开 5hSmoo。",
+            "codex.read_failed" => "无法读取实时额度。请确认 Codex 已登录，再点「刷新额度」。",
+            "codex.no_quota" => "Codex 没有返回可显示的额度窗口。",
+            "config.unavailable" => "无法读取本机配置；未启动 Codex。请检查计划目录是否可访问。",
+            _ => "额度暂不可用，此次没有取得实时读数。"
+        });
     }
 
     private static async Task<string> Drain(StreamReader reader, bool keep, CancellationToken token)

@@ -2,7 +2,7 @@
 
 A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference](CLI.md) · [MIT](LICENSE)
 
-Codex on ChatGPT Plus has a **five-hour quota window**. 5hSmoo opens it early so the reset can fall midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
+Codex on ChatGPT Plus has a **five-hour quota window**. On macOS, 5hSmoo opens it early so the reset can fall midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
 
 ## How it works
 
@@ -14,7 +14,17 @@ Suppose you work **08:00–12:00**. If your first request is at 08:00, the reset
 
 ## Install
 
-**From an app package:** Open [Releases](https://github.com/lhyfst/5hSmoo/releases). If a notarized app ZIP is available for your computer, unzip it, drag `5hSmoo.app` into Applications, and open it. If you see only `Source code (zip)`, build from source instead.
+### Windows x64 preview
+
+1. Sign in to GitHub and open [Windows builds on `feat/windows-cli`](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=branch%3Afeat%2Fwindows-cli). Choose a successful run that lists **`5hSmoo-Windows-x64`** under **Artifacts**. This is an **unsigned development build**, not the stable macOS release.
+2. Extract the downloaded artifact ZIP. Compare `Get-FileHash .\5hSmoo-Windows-x64.zip` in PowerShell with the included `.sha256`, then extract that inner ZIP. Keep both executables and the DLLs together in the `5hSmoo-Windows-x64` folder. Double-click **`5hSmoo.exe`** for the desktop app (Chinese interface); **`smoo.exe`** is the [PowerShell CLI](CLI.md#windows-x64).
+3. The app starts offline. Edit work hours and opening times, choose **预览草稿** (preview), then **保存预览** (save) if the times look right. Windows **does not open quota windows or resume tasks**. To read live quota, sign in to a trusted native `codex.exe` and click **刷新额度** (refresh). Codex is not needed to plan.
+
+To uninstall, quit the app and delete the extracted program folder. Your plan stays in `%LOCALAPPDATA%\5hSmoo` by default.
+
+### macOS (stable)
+
+**From an app package:** Open the [latest stable release](https://github.com/lhyfst/5hSmoo/releases/latest). If a notarized app ZIP is available for your computer, unzip it, drag `5hSmoo.app` into Applications, and open it. If you see only `Source code (zip)`, build from source instead.
 
 **Build from source:** You’ll need Apple’s Command Line Tools with Swift 6 or newer. If they aren’t installed, run `xcode-select --install` first. Then run:
 
@@ -35,7 +45,7 @@ If no suitable package is available for this computer, build and install from so
 Keep my schedule and automatic sending settings unchanged. Tell me the install path and version.
 ```
 
-## Set your schedule
+## Set your schedule on macOS
 
 Open **5hSmoo → Settings → Plan**.
 
@@ -72,6 +82,6 @@ Don’t enable automatic sending or add continuation marks for me.
 
 ## TODO
 
-- [ ] Support Windows and Linux.
+- [ ] Bring scheduled opening and continuation to Windows; add Linux support.
 - [ ] Support five-hour sessions on [Claude Pro / Max (Claude Code)](https://support.claude.com/en/articles/11647753) and eligible models on [MiniMax M Plan Go / Explore / Build](https://platform.minimax.io/docs/m-plan/usage-rules).
 - [ ] Track rolling five-hour usage on [GLM Coding Plan Lite / Pro / Max](https://docs.z.ai/devpack/overview) and [Kimi Code (Kimi Plus and above)](https://www.kimi.com/code/docs/en/kimi-code/membership.html).
