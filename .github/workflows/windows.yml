@@ -48,6 +48,9 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+-windows-preview\.\d+$') { throw "Unexpected version: $version" }
           $tray = Join-Path $env:RUNNER_TEMP 'tray publish'
           dotnet publish Windows/Tray/5hSmoo.Tray.csproj -c Release -r win-x64 --self-contained true "-p:Version=$version" -o $tray
+          $desktopVersion = (Get-Item -LiteralPath (Join-Path $tray '5hSmoo.exe')).VersionInfo.ProductVersion
+          if (($desktopVersion -split '\+', 2)[0] -cne $version) { throw "Desktop/CLI version mismatch: $desktopVersion / $version" }
+          Write-Host "Windows desktop and CLI: $version"
           ./scripts/package_windows.ps1 -SwiftBin $bin -TrayBin $tray -OutDir (Join-Path $env:RUNNER_TEMP 'distribution')
       - name: Test the extracted CLI, GUI, scheduled openings and continuation with isolated fixtures
         shell: pwsh
