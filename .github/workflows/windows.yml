@@ -90,3 +90,40 @@ jobs:
       - name: Run without provisioning the build toolchain
         shell: pwsh
         run: ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'downloaded/5hSmoo-Windows-x64.zip')
+
+  retest-delivered:
+    name: Retest the exact previously delivered ZIP on Windows Server 2022
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, 'Retest-Windows-Zip:')
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the run ID and SHA-256 from the test commit trailer
+        id: candidate
+        shell: pwsh
+        run: |
+          $pin = (git log -1 '--format=%(trailers:key=Retest-Windows-Zip,valueonly)' | Out-String).Trim()
+          if (-not ($pin -cmatch '\A([1-9][0-9]{0,18})@([0-9a-f]{64})\z')) { throw 'Expected one Retest-Windows-Zip: run-id@sha256 trailer.' }
+          "run=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          "sha=$($Matches[2])" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: 5hSmoo-Windows-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.candidate.outputs.run }}
+          path: ${{ runner.temp }}/previous
+      - name: Check the independently pinned digest before executing anything from the ZIP
+        shell: pwsh
+        env:
+          EXPECTED_SHA256: ${{ steps.candidate.outputs.sha }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'previous/5hSmoo-Windows-x64.zip'
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:EXPECTED_SHA256) { throw 'Not the previously delivered ZIP.' }
+          $upstream = Join-Path $env:RUNNER_TEMP 'codex.exe'
+          Invoke-WebRequest -Uri 'https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-pc-windows-msvc.exe' -OutFile $upstream
+          ./scripts/smoke_windows.ps1 -Archive $zip -SignedOutCodex $upstream

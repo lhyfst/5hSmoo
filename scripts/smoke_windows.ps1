@@ -1,7 +1,7 @@
 #requires -Version 7.0
 # Test the actual distribution on Windows x64; run from a checkout, not from inside the ZIP.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Archive)
+param([Parameter(Mandatory)][string]$Archive, [string]$SignedOutCodex)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Check([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
@@ -68,7 +68,7 @@ $envMap = @{
     QWS_FAKE_LOG=$log; QWS_FAKE_MODE='fast'
 }
 $children = [Collections.Generic.List[Diagnostics.Process]]::new()
-function Start-Isolated([string]$Exe, [string[]]$Argv = @()) {
+function Start-Isolated([string]$Exe, [string[]]$Argv = @(), [switch]$Rpc) {
     $info = [Diagnostics.ProcessStartInfo]::new($Exe)
     $info.UseShellExecute = $false; $info.WorkingDirectory = $work; $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
@@ -76,7 +76,9 @@ function Start-Isolated([string]$Exe, [string[]]$Argv = @()) {
     $info.Environment.Clear()  # Never inherit runner credentials, SDK/Swift paths, HOME, Codex settings, etc.
     foreach ($pair in $envMap.GetEnumerator()) { $info.Environment[$pair.Key] = $pair.Value }
     foreach ($arg in $Argv) { $info.ArgumentList.Add($arg) }
+    if ($Rpc) { $info.RedirectStandardInput = $true; $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false) }
     $proc = [Diagnostics.Process]::Start($info); $children.Add($proc)
+    if ($Rpc) { return [pscustomobject]@{ Process=$proc; Err=$proc.StandardError.ReadToEndAsync() } }
     [pscustomobject]@{ Process=$proc; Out=$proc.StandardOutput.ReadToEndAsync(); Err=$proc.StandardError.ReadToEndAsync() }
 }
 function Receive-Run($Run, [int]$Seconds = 25) {
@@ -111,18 +113,20 @@ try {
     $v = Run-Cli @('version'); Check ($v.version -match '^\d+\.\d+\.\d+-windows-preview\.\d+$') 'Unexpected CLI version.'
     Check ((Run-Cli @('help')).help.Contains('plan preview')) 'Help missing plan commands.'
     $okTrace = "launch`ninitialize`ninitialized`naccount/read`naccount/rateLimits/read`n"
-    foreach ($mode in 'fast', 'split', 'error', 'timeout') {
+    foreach ($mode in 'fast', 'split', 'weekly-only', 'signed-out', 'other-pool', 'error', 'timeout') {
         $envMap.QWS_FAKE_MODE = $mode
         $before = Calls
-        if ($mode -in 'fast', 'split') {
+        if ($mode -in 'fast', 'split', 'weekly-only') {
             $s = Run-Cli @('status')
             Check ($s.source -eq 'live' -and $s.offline -eq $false -and $null -eq $s.readError -and $s.automation.canSend -eq $false) 'Expected live read-only status.'
             $a = $s.reading.short; $b = $s.reading.weekly
-            Check ($a.usedPercent -eq 37.5 -and $a.windowMinutes -eq 300 -and ([datetimeoffset]$a.resetsAt).ToUnixTimeSeconds() -eq 1893456000) 'Incorrect 5h reading.'
+            if ($mode -eq 'weekly-only') { Check ($null -eq $a) 'Missing five-hour reading was invented.' }
+            else { Check ($a.usedPercent -eq 37.5 -and $a.windowMinutes -eq 300 -and ([datetimeoffset]$a.resetsAt).ToUnixTimeSeconds() -eq 1893456000) 'Incorrect 5h reading.' }
             Check ($b.usedPercent -eq 61 -and $b.windowMinutes -eq 10080 -and ([datetimeoffset]$b.resetsAt).ToUnixTimeSeconds() -eq 1893974400) 'Incorrect weekly reading.'
         } else {
             $s = Run-Cli @('status') 4; Check-NoReading $s $false
-            Check ($s.error.code -eq 'codex.read_failed' -and $s.readError) "Expected sanitized $mode error."
+            $expectedCode = if ($mode -eq 'other-pool') { 'codex.no_quota' } else { 'codex.read_failed' }
+            Check ($s.error.code -eq $expectedCode -and $s.readError) "Expected sanitized $mode error."
         }
         Check ((Calls) -ceq ($before + $okTrace)) "Unexpected read-only app-server trace: $mode"
     }
@@ -141,7 +145,45 @@ try {
         $denied = Run-Cli @($verb) 2; Check ($denied.error.code -eq 'windows.unsupported') "Expected rejection: $verb"
     }
     Check ((Calls) -ceq $before) 'Offline, missing or unsupported command contacted provider.'
-    Write-Host 'PASS status: only four approved protocol messages; both windows, split CRLF, fast exit, sanitized RPC error/timeout, missing and offline.'
+    Write-Host 'PASS status: both windows, weekly only, other bucket, signed out, split CRLF, fast exit, timeout, missing and offline; four read-only protocol messages.'
+
+    # Normal discovery, without access to any host installation: LOCALAPPDATA, APPDATA,
+    # cwd and every entry in PATH are synthetic. The fixture also checks its own exact path.
+    $oldEnv = $envMap.Clone()
+    try {
+        foreach ($key in 'QWS_HOME','QWS_CODEX','QWS_REQUIRE_FAKE') { $envMap.Remove($key) }
+        $envMap.QWS_FAKE_MODE = 'discovery'
+        $testBin = [IO.Directory]::CreateDirectory((Join-Path $root 'isolated bin')).FullName
+        $envMap.PATH = $testBin
+        [IO.File]::WriteAllText((Join-Path $testBin 'codex.cmd'), '@exit /b 88')
+        $none = Run-Cli @('status') 4
+        Check ($none.error.code -eq 'codex.unavailable' -and (Calls) -ceq $before) 'A script shim was treated as a native Codex installation.'
+        $npm = Join-Path $envMap.APPDATA 'npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe'
+        $standalone = Join-Path $envMap.LOCALAPPDATA 'Programs/OpenAI/Codex/bin/codex.exe'
+        foreach ($exe in $npm,$standalone) {
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($exe))
+            [IO.File]::Copy($fake, $exe)
+            $envMap.QWS_FAKE_EXPECT_EXE = [IO.Path]::GetFullPath($exe)
+            $s = Run-Cli @('status')
+            Check ($s.source -eq 'live' -and $s.reading.short.usedPercent -eq 37.5 -and (Calls) -ceq ($before + $okTrace)) 'Did not discover the expected native Codex fixture.'
+            $before = Calls
+        }
+        $envMap.QWS_CODEX = Join-Path $root 'invalid explicit.exe'
+        $missing = Run-Cli @('status') 4
+        Check ($missing.error.code -eq 'codex.unavailable' -and (Calls) -ceq $before) 'An invalid explicit path fell back to another installation.'
+        $envMap.Remove('QWS_CODEX')
+        $defaultDir = Join-Path $envMap.LOCALAPPDATA '5hSmoo'
+        $initial = Run-Cli @('plan','show')
+        Check ($initial.revision -eq 0 -and -not [IO.Directory]::Exists($defaultDir)) 'First run or quota reads wrote into the default schedule directory.'
+        $chosen = Run-Cli @('profile','use','standard-day','--expect-revision','0')
+        $defaultConfig = Join-Path $defaultDir 'config.json'
+        Check ($chosen.revision -eq 1 -and ($chosen.windows.start -join ',') -ceq '05:00,10:00,15:00,20:00' -and [IO.File]::Exists($defaultConfig)) 'Default template not saved to the default user path.'
+        [IO.File]::WriteAllText($defaultConfig, '{invalid fixture')
+        $null = Run-Cli @('plan','apply','--open','07:00') 1
+        $blocked = Run-Cli @('status') 4
+        Check ($blocked.error.code -eq 'config.unavailable' -and [IO.File]::ReadAllText($defaultConfig) -ceq '{invalid fixture' -and (Calls) -ceq $before) 'Damaged configuration was overwritten or a provider was contacted.'
+        Write-Host 'PASS first run: native npm and standalone discovery/precedence, no shim or invalid-path fallback, default profile location, corrupt config preserved.'
+    } finally { $envMap = $oldEnv }
 
     $plan = Run-Cli @('plan', 'show'); Check ($plan.revision -eq 0 -and $plan.profiles.Count -eq 0) 'Initial plan not empty.'
     $profiles = Run-Cli @('profile', 'list'); Check ('standard-day' -in $profiles.profiles.id) 'Standard-day template not found.'
@@ -170,44 +212,50 @@ try {
 
     $self = Receive-Run (Start-Isolated $gui @('--self-test')) 45
     Check ($self.Code -eq 0 -and $self.Text.Contains('PASS 5hSmoo tray')) "Native WinForms self-test failed (exit $($self.Code)). $($self.ErrorText)"
-    # Control text comes from the actual production WinForms window. No input simulation,
-    # screen size, global desktop focus or interactive shell is needed on hosted runners.
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public static class SmooSmokeWindow {
-    delegate bool Visit(IntPtr w, IntPtr unused);
-    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, Visit fn, IntPtr unused);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint msg, UIntPtr size, [Out] StringBuilder text, uint flags, uint ms, out UIntPtr result);
-    public static string Captions(IntPtr parent) {
-        var all = new StringBuilder();
-        EnumChildWindows(parent, delegate(IntPtr w, IntPtr unused) {
-            var text = new StringBuilder(512); UIntPtr count;
-            if (SendMessageTimeoutW(w, 0x000D, (UIntPtr)512, text, 2, 200, out count) != IntPtr.Zero) all.AppendLine(text.ToString());
-            return true;
-        }, IntPtr.Zero);
-        return all.ToString();
-    }
-}
-'@
-    $savedHash = (Get-FileHash -LiteralPath $config).Hash
-    $desktop = Start-Isolated $gui; $p = $desktop.Process
-    $clock = [Diagnostics.Stopwatch]::StartNew(); $ready = $false
-    while ($clock.Elapsed.TotalSeconds -lt 40 -and -not $p.HasExited) {
-        $p.Refresh()
-        if ($p.MainWindowHandle -ne [IntPtr]::Zero -and $p.MainWindowTitle.StartsWith('5hSmoo')) {
-            $labels = [SmooSmokeWindow]::Captions($p.MainWindowHandle)
-            if ($labels.Contains('尚无本机读数') -and $labels.Contains('烟测 Plan') -and $labels.Contains('本机修订 2')) { $ready = $true; break }
-        }
-        Start-Sleep -Milliseconds 150
-    }
-    Check ($ready -and $p.Responding) 'Production window did not display the real offline status and saved plan.'
-    Check ($p.CloseMainWindow()) 'Production window did not accept close.'
-    $closed = Receive-Run $desktop 10
-    Check ($closed.Code -eq 0 -and (Calls) -ceq $before -and (Get-FileHash -LiteralPath $config).Hash -eq $savedHash) 'Opening/closing the window sent, wrote, or exited abnormally.'
+    $desktopCheck = Join-Path $PSScriptRoot '../tools/ui-qa/WindowsCheck.ps1'
+    & $desktopCheck -StartDesktop { Start-Isolated $gui } -FinishDesktop { param($child) Receive-Run $child 12 } -ShowPlan { Run-Cli @('plan','show') } -Trace { Calls } -Config $config -ReadTrace $okTrace
     Check (@(Get-ChildItem -LiteralPath $codexHome -Force).Count -eq 0 -and @(Get-ChildItem -LiteralPath $work -Force).Count -eq 0) 'Unexpected account or working-directory files.'
-    Write-Host 'PASS WinForms self-test and no-argument launch: offline initial quota, real plan, responsive close; no provider launch.'
+
+    if ($SignedOutCodex) {
+        Check ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') 'Official signed-out check is restricted to disposable hosted runners.'
+        $upstream = (Get-Item -LiteralPath $SignedOutCodex).FullName
+        Check ((Get-FileHash -LiteralPath $upstream).Hash -eq '1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2') 'Unexpected upstream Codex executable.'
+        foreach ($key in 'QWS_REQUIRE_FAKE','QWS_FAKE_MODE','QWS_FAKE_LOG') { $envMap.Remove($key) }
+        $envMap.QWS_CODEX = $upstream
+        $envMap.CODEX_HOME = [IO.Directory]::CreateDirectory((Join-Path $root 'signed out Codex')).FullName
+        $envMap.QWS_HOME = Join-Path $root 'signed out schedule'
+        $envMap.HTTP_PROXY = $envMap.HTTPS_PROXY = $envMap.ALL_PROXY = 'http://127.0.0.1:1'
+        $version = Receive-Run (Start-Isolated $upstream @('--version'))
+        Check ($version.Code -eq 0 -and $version.Text.Trim() -ceq 'codex-cli 0.180.0') 'Unexpected upstream CLI version.'
+        $login = Receive-Run (Start-Isolated $upstream @('login','status'))
+        Check ($login.Code -eq 1 -and ($login.Text + $login.ErrorText).Contains('Not logged in')) 'Refusing to probe an unverified signed-out state.'
+        $rpc = (Start-Isolated $upstream @('app-server') -Rpc).Process
+        $rpc.StandardInput.AutoFlush = $true
+        function Read-Reply([int]$Id) {
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while ($clock.Elapsed.TotalSeconds -lt 10) {
+                $line = $rpc.StandardOutput.ReadLineAsync()
+                Check ($line.Wait([int][Math]::Max(1,10000-$clock.ElapsedMilliseconds)) -and $null -ne $line.Result) "No upstream reply for request $Id."
+                $reply = ConvertFrom-Json -AsHashtable -InputObject $line.Result
+                if ($reply.Contains('id') -and $reply.id -eq $Id -and -not $reply.Contains('method')) { return $reply }
+            }
+            throw "Upstream request $Id timed out."
+        }
+        $rpc.StandardInput.WriteLine('{"id":1,"method":"initialize","params":{"clientInfo":{"name":"smoo_acceptance","title":"5hSmoo","version":"1"}}}')
+        Check ((Read-Reply 1).Contains('result')) 'Official app-server rejected initialize.'
+        $rpc.StandardInput.WriteLine('{"method":"initialized"}')
+        $rpc.StandardInput.WriteLine('{"id":2,"method":"account/read","params":{"refreshToken":false}}')
+        $account = (Read-Reply 2).result
+        Check ($account.Contains('account') -and $null -eq $account.account) 'Official app-server did not confirm an empty account.'
+        $rpc.StandardInput.WriteLine('{"id":3,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}')
+        $limits = Read-Reply 3
+        Check ($limits.Contains('error') -and $limits.error.message -match 'auth|log.?in|logged.?in|sign.?in|ChatGPT') 'Expected a sign-in requirement from the official quota method.'
+        $rpc.StandardInput.Close()
+        if (-not $rpc.WaitForExit(3000)) { $rpc.Kill($true); Check ($rpc.WaitForExit(3000)) 'Official app-server did not exit.' }
+        $unavailable = Run-Cli @('status') 4; Check-NoReading $unavailable $false
+        Check ($unavailable.error.code -eq 'codex.read_failed' -and -not [IO.Directory]::Exists($envMap.QWS_HOME)) 'Packaged CLI accepted absent quota or wrote a reading.'
+        Write-Host 'PASS official Windows codex-cli 0.180.0: signed out, initialize/account read accepted, quota requires login, packaged smoo shows no reading.'
+    }
 } finally {
     foreach ($child in $children) {
         try { if (-not $child.HasExited) { $child.Kill($true); $null = $child.WaitForExit(5000) } } finally { $child.Dispose() }

@@ -17,7 +17,9 @@ internal static class WindowsAdapter
 
     public static int Main(string[] args)
     {
-        if (Environment.GetEnvironmentVariable("QWS_REQUIRE_FAKE") != "1" || String.IsNullOrEmpty(Log)) return 2;
+        bool discovered = Mode == "discovery" && String.Equals(typeof(WindowsAdapter).Assembly.Location,
+            Environment.GetEnvironmentVariable("QWS_FAKE_EXPECT_EXE"), StringComparison.OrdinalIgnoreCase);
+        if (String.IsNullOrEmpty(Log) || (!discovered && Environment.GetEnvironmentVariable("QWS_REQUIRE_FAKE") != "1")) return 2;
         try {
             Record("launch");
             Check(args.Length == 1 && args[0] == "app-server");
@@ -41,16 +43,19 @@ internal static class WindowsAdapter
                     Check(p["clientInfo"]["title"].InnerText == "5hSmoo");
                 } else if (method == "account/read") {
                     Check(p.ChildNodes.Count == 1 && p.SelectSingleNode("refreshToken[@type='boolean' and .='false']") != null);
-                    result = "{\"account\":{\"type\":\"chatgpt\",\"email\":\"" + Private + "@example.invalid\"}}";
+                    result = Mode == "signed-out" ? "{\"account\":null}" :
+                        "{\"account\":{\"type\":\"chatgpt\",\"email\":\"" + Private + "@example.invalid\"}}";
                 } else {
                     Check(p.ChildNodes.Count == 1 && p.SelectSingleNode("excludeResetCreditDetails[@type='boolean' and .='true']") != null);
-                    result = "{\"accountId\":\"" + Private + "_account\",\"rateLimitsByLimitId\":{\"codex\":{" +
-                        "\"primary\":{\"usedPercent\":37.5,\"windowDurationMins\":300,\"resetsAt\":1893456000}," +
-                        "\"secondary\":{\"usedPercent\":61,\"windowDurationMins\":10080,\"resetsAt\":1893974400}}}}";
+                    string primary = Mode == "weekly-only" ? "null" : "{\"usedPercent\":37.5,\"windowDurationMins\":300,\"resetsAt\":1893456000}";
+                    string snapshot = "{\"primary\":" + primary + ",\"secondary\":{\"usedPercent\":61,\"windowDurationMins\":10080,\"resetsAt\":1893974400}}";
+                    string pool = Mode == "other-pool" ? "other" : "codex";
+                    result = "{\"accountId\":\"" + Private + "_account\",\"rateLimits\":" + snapshot +
+                        ",\"rateLimitsByLimitId\":{\"" + pool + "\":" + snapshot + "}}";
                 }
                 Record(method); // record before replying; the client may immediately exit/terminate us
                 string payload = "\"result\":" + result;
-                if (method == methods[3] && Mode == "error")
+                if (method == methods[3] && (Mode == "error" || Mode == "signed-out"))
                     payload = "\"error\":{\"code\":-1,\"message\":\"" + Private + "_rpc\"}";
                 if (method == methods[3] && Mode == "timeout") {
                     Console.Write("{\"partial\":\"" + Private); Console.Out.Flush(); Thread.Sleep(45000); return 2;
