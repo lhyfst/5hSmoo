@@ -71,6 +71,9 @@ final class CodexAdapterTests: XCTestCase {
             CodexParsing.window(["usedPercent": used, "windowDurationMins": minutes, "resetsAt": reset])
         }
         XCTAssertNil(window(true)) // JSON booleans bridge through NSNumber on both platforms.
+        XCTAssertNil(window(false))
+        XCTAssertEqual(window(0)?.usedPercent, 0)
+        XCTAssertEqual(window(1)?.usedPercent, 1)
         for invalid in ["NaN", "Infinity", "-1", "101", "1e300"] { XCTAssertNil(window(invalid), invalid) }
         for invalid in ["NaN", "Infinity", "0", "-1", "1.5", "1e300"] {
             XCTAssertNil(window(1, minutes: invalid)?.windowMinutes, invalid)

@@ -2,7 +2,6 @@
 import CryptoKit
 #endif
 import Foundation
-import CoreFoundation
 import QWSCore
 
 /// Sanitized account summary: never contains email, names, ids or tokens.
@@ -20,7 +19,11 @@ public struct CodexStatus: Sendable {
 public enum CodexParsing {
     static func number(_ any: Any?) -> Double? {
         if let n = any as? NSNumber {
-            return CFGetTypeID(n) == CFBooleanGetTypeID() ? nil : n.doubleValue
+            let value = n.doubleValue
+            guard value == 0 || value == 1 else { return value }
+            // Bool also bridges to NSNumber (0/1). Preserve the JSON type without requiring CoreFoundation.
+            guard let json = try? JSONSerialization.data(withJSONObject: n, options: .fragmentsAllowed) else { return nil }
+            return try? JSONDecoder().decode(Double.self, from: json)
         }
         if let s = any as? String { return Double(s) }
         return nil
