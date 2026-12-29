@@ -76,8 +76,10 @@ final class WindowsStoreTests: XCTestCase {
         _ = try store.anchorSandboxDirectory()
         let p = try powerShell("""
             foreach ($name in '.lock','config.json','state.json','anchors.json','continuations.json','events.jsonl','history.jsonl','anchor-sandbox') {
-                $acl = Get-Acl -LiteralPath (Join-Path $env:SMOO_TEST_DIR $name)
-                if ($acl.AreAccessRulesProtected -or @($acl.Access | Where-Object IsInherited).Count -eq 0) { throw ('No inherited ACL: ' + $name) }
+                $path = [IO.Path]::Combine($env:SMOO_TEST_DIR, $name)
+                $acl = if ([IO.Directory]::Exists($path)) { [IO.Directory]::GetAccessControl($path) } else { [IO.File]::GetAccessControl($path) }
+                $inherited = $acl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier])
+                if ($acl.AreAccessRulesProtected -or $inherited.Count -eq 0) { throw ('No inherited ACL: ' + $name) }
             }
             """, directory: dir)
         try p.run()

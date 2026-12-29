@@ -35,18 +35,10 @@ jobs:
           $target.paths | ConvertTo-Json -Depth 4
           Get-Command swiftc | Select-Object -ExpandProperty Source
           dotnet --list-sdks
-      - name: Build native CLI and run Windows unit tests
+      - name: Build the native release CLI
+        id: cli
         shell: pwsh
-        env:
-          QWS_REQUIRE_FAKE: "1"
-          TZ: UTC
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:QWS_HOME = Join-Path $env:RUNNER_TEMP 'isolated schedule'
-          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty codex home'
-          $env:QWS_CODEX = Join-Path $env:RUNNER_TEMP 'no real codex.exe'
-          swift build -c release --product smoo
-          swift test
+        run: swift build -c release --product smoo
       - name: Publish the native desktop entry and package both programs
         shell: pwsh
         run: |
@@ -60,6 +52,17 @@ jobs:
       - name: Exercise the extracted CLI, GUI and read-only protocol before upload
         shell: pwsh
         run: ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'distribution/5hSmoo-Windows-x64.zip')
+      - name: Run Windows unit tests (including ACLs and cross-process locks)
+        if: ${{ !cancelled() && steps.cli.outcome == 'success' }}
+        shell: pwsh
+        env:
+          QWS_REQUIRE_FAKE: "1"
+          TZ: UTC
+        run: |
+          $env:QWS_HOME = Join-Path $env:RUNNER_TEMP 'isolated schedule'
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty codex home'
+          $env:QWS_CODEX = Join-Path $env:RUNNER_TEMP 'no real codex.exe'
+          swift test -c release
       - name: Upload the tested portable ZIP and its checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
