@@ -64,8 +64,11 @@ final class WindowsSenderTests: XCTestCase {
                 if (!String.Equals(Path.GetFullPath(a[Array.IndexOf(a,"-C")+1]).TrimEnd('\\'), Environment.CurrentDirectory.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) || Directory.GetFileSystemEntries(".").Length != 0) return 3;
                 if (Environment.GetEnvironmentVariable("OPENAI_API_KEY") != null || Environment.GetEnvironmentVariable("CODEX_API_KEY") != null ||
                     Environment.GetEnvironmentVariable("OPENAI_BASE_URL") != null || Environment.GetEnvironmentVariable("CODEX_HOME") != "test-codex-home") return 4;
-                if (Console.In.Read() != -1) return 5;
-                Console.Error.WriteLine("usage limit"); Console.WriteLine("{\"type\":\"turn.failed\"}"); return 0;
+                // A GUI-launched process has redirected byte streams, not a console or console code page.
+                if (Console.OpenStandardInput().ReadByte() != -1) return 5;
+                byte[] msg = System.Text.Encoding.UTF8.GetBytes("usage limit\r\n");
+                byte[] evt = System.Text.Encoding.UTF8.GetBytes("{\"type\":\"turn.failed\"}\r\n");
+                Console.OpenStandardError().Write(msg, 0, msg.Length); Console.OpenStandardOutput().Write(evt, 0, evt.Length); return 0;
             }
         }
         """#.write(to: source, atomically: true, encoding: .utf8)
@@ -81,7 +84,13 @@ final class WindowsSenderTests: XCTestCase {
         base["codeX_HomE"] = "test-codex-home"
         let sender = CodexExecSender(executable: exe.path, workingDirectory: empty.path, baseEnvironment: base)
         let result = sender.send(timeout: 10)
-        XCTAssertEqual(result.exit, .ok); XCTAssertEqual(result.exitCode, 0)
+        if result.exit != .ok {
+            // Replay only this locally compiled synthetic executable; production diagnostics remain redacted.
+            let diagnostic = try BoundedProcess.run(executable: exe.path, arguments: sender.arguments, environment: sender.environment,
+                                                    currentDirectory: empty.path, timeout: 10)
+            XCTFail("Synthetic sender exited \(diagnostic.status): \(diagnostic.stderr.prefix(1600))")
+        }
+        XCTAssertEqual(result.exitCode, 0)
         XCTAssertTrue(result.usageLimitHint); XCTAssertTrue(result.turnFailed)
         try Data().write(to: empty.appendingPathComponent("unexpected"))
         XCTAssertEqual(sender.send(timeout: 10).exit, .launchFailed, "never send in a populated sandbox")
