@@ -35,3 +35,25 @@ jobs:
           $target.paths | ConvertTo-Json -Depth 4
           Get-Command swiftc | Select-Object -ExpandProperty Source
           dotnet --list-sdks
+      - name: Build native CLI and run Windows unit tests
+        shell: pwsh
+        env:
+          QWS_REQUIRE_FAKE: "1"
+          TZ: UTC
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:QWS_HOME = Join-Path $env:RUNNER_TEMP 'isolated schedule'
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'empty codex home'
+          $env:QWS_CODEX = Join-Path $env:RUNNER_TEMP 'no real codex.exe'
+          swift build -c release --product smoo
+          swift test
+      - name: Publish the native desktop entry and package both programs
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bin = (swift build -c release --show-bin-path).Trim()
+          $version = (& (Join-Path $bin 'smoo.exe') version --json | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+-windows-preview\.\d+$') { throw "Unexpected version: $version" }
+          $tray = Join-Path $env:RUNNER_TEMP 'tray publish'
+          dotnet publish Windows/Tray/5hSmoo.Tray.csproj -c Release -r win-x64 --self-contained true "-p:Version=$version" -o $tray
+          ./scripts/package_windows.ps1 -SwiftBin $bin -TrayBin $tray -OutDir (Join-Path $env:RUNNER_TEMP 'distribution')

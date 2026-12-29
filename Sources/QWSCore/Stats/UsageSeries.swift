@@ -234,7 +234,7 @@ extension UsageSeries {
     /// beyond the final observation. Single readings still contribute a level fallback, but never a rate.
     private static func buckets(_ pts: [Point], from: Date, to: Date, slotMinutes: Int) -> [Bucket] {
         let width = Double(slotMinutes * 60)
-        let n = Int(ceil(to.timeIntervalSince(from) / width))
+        let n = Int((to.timeIntervalSince(from) / width).rounded(.up))
         guard n > 0 else { return [] }
         var out = Array(repeating: Bucket(), count: n)
         for p in pts where p.t >= from && p.t < to {

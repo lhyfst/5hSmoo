@@ -1,0 +1,133 @@
+import Foundation
+import QWSCore
+
+private func profileJSON(_ p: RefreshProfile) -> Object {
+    ["id": p.id, "name": p.name, "workBlocks": p.workBlocks.map { ["start": $0.start.description, "end": $0.end.description] },
+     "openingTimes": p.openingTimes.map(\.description)]
+}
+
+private func windows(_ p: RefreshProfile) -> [[String: String]] {
+    p.plannedWindows.sorted { $0.openTime < $1.openTime }.map { ["start": $0.openTime.description, "refresh": $0.refreshTime.description] }
+}
+
+private func describe(_ p: RefreshProfile) -> String {
+    let blocks = p.workBlocks.isEmpty ? tr("无", "none") : PlanText.format(p.workBlocks)
+    let openings = p.plannedWindows.sorted { $0.openTime < $1.openTime }.map { "\($0.openTime) → \($0.refreshTime)" }
+    return "\(p.name) [\(p.id)]\n" + tr("工作时段：", "Work hours: ") + blocks + "\n"
+        + tr("计划开窗 → 刷新：", "Planned opening → reset: ") + (openings.isEmpty ? tr("无", "none") : openings.joined(separator: ", "))
+}
+
+private func show(_ config: AppConfig, templates: Bool = false) -> Reply {
+    let profiles = templates ? config.selectableProfiles : config.effectiveProfiles
+    let templateID = templates ? config.standardDayTemplate?.id : nil
+    let active = config.activeProfile
+    let entries = profiles.map { p -> Object in
+        var obj = profileJSON(p)
+        if templates { obj["isTemplate"] = p.id == templateID }
+        return obj
+    }
+    let lines = profiles.map { p in
+        (p.id == active?.id ? "* " : "") + describe(p) + (p.id == templateID ? tr("（未选择的内置模板）", " (built-in template, not selected)") : "")
+    }
+    let text = lines.isEmpty ? tr("尚无计划。可手动预览，或使用 smoo profile use standard-day 选择模板。", "No plan yet. Preview your own times or select the template with smoo profile use standard-day.") : lines.joined(separator: "\n\n")
+    return Reply(["revision": config.revision, "profiles": entries, "activeProfileID": active?.id as Any? ?? NSNull(),
+                  "windows": active.map(windows) ?? []], text + "\n" + tr("修订号：", "Revision: ") + String(config.revision))
+}
+
+private func result(_ p: RefreshProfile, revision: Int, applied: Bool, title: String) -> Reply {
+    Reply(["revision": revision, "applied": applied, "profile": profileJSON(p), "windows": windows(p)],
+          "\(title) (\(tr("修订号", "revision")) \(revision))\n" + describe(p))
+}
+
+private func checkRevision(_ expected: Int?, _ config: AppConfig) throws {
+    if let expected, expected != config.revision { throw StoreError.revisionConflict(expected: expected, actual: config.revision) }
+}
+
+// PlanText owns time/range conversion; this CLI grammar prevents dropped empty elements or extra
+// punctuation from silently turning a malformed --open or --blocks argument into a different plan.
+private let clock = #"[0-9]{1,2}[:：][0-9]{2}"#
+private func matchesList(_ text: String, item: String) -> Bool {
+    let pattern = #"\A\s*"# + item + #"(?:(?:\s*[,，、;；]\s*|\s+)"# + item + #")*\s*\z"#
+    return text.range(of: pattern, options: .regularExpression) != nil
+}
+private func parseBlocks(_ raw: String) throws -> [FocusBlock] {
+    if raw == "none" { return [] }
+    let parsed = PlanText.parseBlocks(raw)
+    guard matchesList(raw, item: clock + #"\s*[-–—~～到至]\s*"# + clock), !parsed.blocks.isEmpty, parsed.invalid.isEmpty else {
+        throw CLIError(2, "plan.invalid_blocks", tr("--blocks 格式应为 08:00-12:00,13:00-18:00，或 none。", "Use --blocks 08:00-12:00,13:00-18:00, or none."))
+    }
+    return parsed.blocks
+}
+private func parseOpen(_ raw: String) throws -> [LocalTime] {
+    if raw == "none" { return [] }
+    let parsed = PlanText.parseTimes(raw)
+    guard matchesList(raw, item: clock), !parsed.times.isEmpty, parsed.invalid.isEmpty else {
+        throw CLIError(2, "plan.invalid_open", tr("--open 需为 00:00–23:59 的时刻列表，或 none。", "Use --open with opening times from 00:00 to 23:59, or none."))
+    }
+    return parsed.times
+}
+
+func plan(_ args: [String]) throws -> Reply {
+    let rest = args.dropFirst()
+    switch args.first {
+    case "show":
+        guard rest.isEmpty else { throw CLIError.unexpected }
+        return try show(makeStore().load())
+    case "recommend", "preview", "apply":
+        let recommend = args.first == "recommend", apply = args.first == "apply"
+        let opts = try Options(rest, allowing: recommend ? ["--blocks"] : ["--blocks", "--open", "--name", "--expect-revision"])
+        guard recommend || opts["--blocks"] != nil || opts["--open"] != nil || opts["--name"] != nil else {
+            throw CLIError(2, "plan.no_changes", tr("请至少指定一个修改。", "Specify at least one change."))
+        }
+        let expected = try opts.expectedRevision()
+        let blocks = try opts["--blocks"].map(parseBlocks), openings = try opts["--open"].map(parseOpen)
+        let store = try makeStore(), config = try store.load()
+        try checkRevision(expected, config)
+        var p = config.activeProfile ?? RefreshProfile(id: "manual", name: tr("我的方案", "My plan"))
+        if let name = opts["--name"] {
+            p.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !p.name.isEmpty, p.name.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw CLIError(2, "plan.invalid_name", tr("方案名称不能为空或含控制字符。", "Plan name cannot be empty or contain control characters."))
+            }
+        }
+        if let blocks { p = p.with(workBlocks: blocks) }
+        if let openings { p = p.with(openingTimes: openings) }
+        // Match store validation in the preview, without creating the directory, lock or file.
+        var preview = config
+        preview.upsertProfile(p, activate: true)
+        let issues = preview.profileIssues + preview.plan.validate()
+        guard issues.isEmpty else { throw StoreError.invalidPlan(issues) }
+        if recommend {
+            guard let r = RefreshRecommender.recommend(blocks: p.workBlocks) else {
+                throw CLIError(2, "plan.no_recommendation", tr("推荐至少需要一段 30 分钟的工作时间。", "Work-hours recommendations require at least one 30-minute block."))
+            }
+            p = p.with(refreshTimes: r.refreshTimes)
+            return result(p, revision: config.revision, applied: false, title: tr("按工作时段推荐（模型估算，未保存）", "Work-hours recommendation (model estimate, not saved)"))
+        }
+        if !apply { return result(p, revision: config.revision, applied: false, title: tr("预览，未保存", "Preview, not saved")) }
+        // Always pin the snapshot used above, even if the caller omitted --expect-revision.
+        let saved = try store.update(expectRevision: expected ?? config.revision, by: "windows-cli") { $0.upsertProfile(p, activate: true) }
+        return result(p, revision: saved.revision, applied: true, title: tr("已保存本地计划，不执行开窗", "Saved local plan; no openings will be sent"))
+    default: throw CLIError.unexpected
+    }
+}
+
+func profileCommand(_ args: [String]) throws -> Reply {
+    switch args.first {
+    case "list":
+        guard args.count == 1 else { throw CLIError.unexpected }
+        return try show(makeStore().load(), templates: true)
+    case "use":
+        guard args.count >= 2, !args[1].hasPrefix("--") else { throw CLIError.missingValue }
+        let target = args[1], expected = try Options(args.dropFirst(2), allowing: ["--expect-revision"]).expectedRevision()
+        let store = try makeStore(), c = try store.load()
+        try checkRevision(expected, c)
+        let profiles = c.selectableProfiles
+        guard let p = profiles.first(where: { $0.id == target }) ?? profiles.first(where: { $0.name == target }) else {
+            throw CLIError(2, "profile.not_found", tr("找不到该方案。请运行 smoo profile list。", "Plan not found. Run smoo profile list."))
+        }
+        let saved = try store.update(expectRevision: expected ?? c.revision, by: "windows-cli") { _ = $0.selectProfileOrTemplate(id: p.id) }
+        return show(saved)
+    default: throw CLIError.unexpected
+    }
+}

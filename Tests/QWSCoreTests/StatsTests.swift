@@ -293,8 +293,10 @@ final class StatsTests: XCTestCase {
         XCTAssertEqual(loaded.count, 2)
         XCTAssertEqual(loaded[0].reading.short?.usedPercent, 10)
         XCTAssertEqual(loaded[1].reading.weekly?.usedPercent, 31)
+        #if !os(Windows)
         let attrs = try FileManager.default.attributesOfItem(atPath: store.historyURL.path)
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        #endif
     }
 
     func testHistorySkipsMalformedLinesAndCompactsOldSamples() throws {

@@ -12,7 +12,9 @@ final class EventLogTests: XCTestCase {
         XCTAssertEqual(all.map(\.code), ["anchor.confirmed", "power.wake", "x"])
         XCTAssertEqual(all.last?.message.count, 300, "messages are capped")
         XCTAssertEqual(store.loadEvents(limit: 1).map(\.code), ["x"])
+        #if !os(Windows)
         let attrs = try FileManager.default.attributesOfItem(atPath: store.eventsURL.path)
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        #endif
     }
 }

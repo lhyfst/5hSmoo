@@ -72,8 +72,10 @@ final class AnchorPolicyTests: XCTestCase {
         let store = ConfigStore(directory: dir)
         try store.updateAnchorLedger { $0.append(self.attempt(0, .confirmed)) }
         XCTAssertEqual(store.loadAnchorLedger().attempts.count, 1)
+        #if !os(Windows)
         let attrs = try FileManager.default.attributesOfItem(atPath: store.anchorsURL.path)
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        #endif
         let first = try XCTUnwrap(store.tryAcquireExecutorLock())
         XCTAssertNil(store.tryAcquireExecutorLock(), "second holder must be refused")
         first.release()

@@ -1,4 +1,8 @@
+import Dispatch
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
 public enum AppServerError: Error, CustomStringConvertible, Equatable {
     case methodNotAllowed(String)
@@ -40,15 +44,19 @@ public enum AppServerError: Error, CustomStringConvertible, Equatable {
 public final class AppServerClient: @unchecked Sendable {
     /// Read-only methods only. `thread/list` and `thread/turns/list` are used with content-free options
     /// (state DB only; `itemsView: notLoaded`) to see turn status and error codes, never messages.
+    #if os(Windows)
+    public static let allowedMethods: Set<String> = ["initialize", "account/read", "account/rateLimits/read"]
+    #else
     public static let allowedMethods: Set<String> = ["initialize", "account/read", "account/rateLimits/read",
                                                      "thread/list", "thread/turns/list"]
+    #endif
     public static let allowedNotifications: Set<String> = ["initialized"]
 
     private let process = Process()
     private let stdinPipe = Pipe()
     private let stdoutPipe = Pipe()
-    private let stderrPipe = Pipe()
     private let lock = NSLock()
+    private var didClose = false
     private var buffer = Data()
     private var responses: [Int: [String: Any]] = [:]
     private var waiters: [Int: DispatchSemaphore] = [:]
@@ -61,17 +69,36 @@ public final class AppServerClient: @unchecked Sendable {
         if let environment { process.environment = environment }
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
-        stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            self?.ingest(data)
-        }
-        stderrPipe.fileHandleForReading.readabilityHandler = { handle in _ = handle.availableData }
+        // Do not retain, parse or print diagnostic output; it may contain identity or server text.
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
         } catch {
             throw AppServerError.launchFailed("进程无法启动")
         }
+        let output = stdoutPipe.fileHandleForReading
+        #if os(Windows)
+        // corelibs read(upToCount:) may wait for the entire count. Read only bytes already in
+        // the pipe, on a single reader; even a descendant holding stdout open cannot strand it.
+        // Drain stdout before signaling EOF, including replies buffered by a fast-exiting child.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var bytes = [UInt8](repeating: 0, count: 8192)
+            while self?.isOpen == true {
+                var available: DWORD = 0
+                guard PeekNamedPipe(output._handle, nil, 0, nil, &available, nil) else { break }
+                if available == 0 { Thread.sleep(forTimeInterval: 0.01); continue }
+                var count: DWORD = 0
+                let read = bytes.withUnsafeMutableBytes { buf in
+                    ReadFile(output._handle, buf.baseAddress, min(available, DWORD(buf.count)), &count, nil)
+                }
+                guard read, count > 0 else { break }
+                self?.ingest(Data(bytes.prefix(Int(count))))
+            }
+            self?.ingest(Data())
+        }
+        #else
+        output.readabilityHandler = { [weak self] handle in self?.ingest(handle.availableData) }
+        #endif
     }
 
     deinit { close() }
@@ -80,29 +107,26 @@ public final class AppServerClient: @unchecked Sendable {
         guard AppServerClient.allowedMethods.contains(method) else { throw AppServerError.methodNotAllowed(method) }
         let semaphore = DispatchSemaphore(value: 0)
         lock.lock()
+        guard !eof, !didClose else { lock.unlock(); throw AppServerError.closed }
         let id = nextID
         nextID += 1
         waiters[id] = semaphore
-        let alreadyClosed = eof
         lock.unlock()
-        if alreadyClosed { throw AppServerError.closed }
+        defer { lock.lock(); waiters[id] = nil; responses[id] = nil; lock.unlock() }
 
         var message: [String: Any] = ["id": id, "method": method]
         if let params { message["params"] = params }
         try send(message)
 
-        if semaphore.wait(timeout: .now() + timeout) == .timedOut {
-            lock.lock(); waiters[id] = nil; lock.unlock()
-            throw AppServerError.timeout(method)
-        }
+        if semaphore.wait(timeout: .now() + timeout) == .timedOut { throw AppServerError.timeout(method) }
         lock.lock()
         let response = responses.removeValue(forKey: id)
         lock.unlock()
         guard let response else { throw AppServerError.closed }
         if let error = response["error"] as? [String: Any] {
-            let code = error["code"].map { "\($0)" } ?? "?"
-            let text = (error["message"] as? String) ?? "unknown"
-            throw AppServerError.rpc(code: code, message: String(text.prefix(200)))
+            // A nonconforming server can put arbitrary text (including identity) in either field.
+            let code = (error["code"] as? Int32).map(String.init) ?? "?"
+            throw AppServerError.rpc(code: code, message: "")
         }
         guard let result = response["result"] as? [String: Any] else {
             if response["result"] is NSNull { return [:] }
@@ -116,15 +140,29 @@ public final class AppServerClient: @unchecked Sendable {
         try send(["method": method])
     }
 
+    private var isOpen: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !didClose
+    }
+
     public func close() {
+        lock.lock()
+        guard !didClose else { lock.unlock(); return }
+        didClose = true
+        lock.unlock()
+        #if !os(Windows)
         stdoutPipe.fileHandleForReading.readabilityHandler = nil
-        stderrPipe.fileHandleForReading.readabilityHandler = nil
+        #endif
+        ingest(Data())
         try? stdinPipe.fileHandleForWriting.close()
         if process.isRunning {
             process.terminate()
-            let deadline = Date().addingTimeInterval(3)
-            while process.isRunning && Date() < deadline { usleep(20_000) }
+            // Windows Foundation uses TerminateProcess; no POSIX signals and no unbounded wait.
+            let deadline = DispatchTime.now() + 3
+            while process.isRunning && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            #if !os(Windows)
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            #endif
         }
     }
 

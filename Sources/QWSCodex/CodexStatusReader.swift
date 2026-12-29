@@ -1,5 +1,8 @@
+#if !os(Windows)
 import CryptoKit
+#endif
 import Foundation
+import CoreFoundation
 import QWSCore
 
 /// Sanitized account summary: never contains email, names, ids or tokens.
@@ -16,23 +19,47 @@ public struct CodexStatus: Sendable {
 
 public enum CodexParsing {
     static func number(_ any: Any?) -> Double? {
-        if let n = any as? NSNumber { return n.doubleValue }
+        if let n = any as? NSNumber {
+            return CFGetTypeID(n) == CFBooleanGetTypeID() ? nil : n.doubleValue
+        }
         if let s = any as? String { return Double(s) }
         return nil
     }
 
     static func window(_ any: Any?) -> WindowReading? {
-        guard let w = any as? [String: Any], let used = number(w["usedPercent"]) else { return nil }
-        let minutes = number(w["windowDurationMins"]).map { Int($0) }
-        let resets = number(w["resetsAt"]).map { Date(timeIntervalSince1970: $0) }
+        guard let w = any as? [String: Any], let used = number(w["usedPercent"]), (0...100).contains(used) else { return nil }
+        let minutes = number(w["windowDurationMins"]).flatMap { Int32(exactly: $0) }.flatMap { $0 > 0 ? Int($0) : nil }
+        let resets = number(w["resetsAt"]).flatMap { (0...253_402_300_799).contains($0) ? Date(timeIntervalSince1970: $0) : nil }
         return WindowReading(usedPercent: used, windowMinutes: minutes, resetsAt: resets)
     }
 
     public static func tag(_ value: String?, salt: String) -> String? {
+        #if os(Windows)
+        // The read-only preview has no history or account binding. Do not derive an identifier.
+        return nil
+        #else
         guard let value, !value.isEmpty else { return nil }
         let digest = SHA256.hash(data: Data((salt + ":" + value).utf8))
         return digest.prefix(5).map { String(format: "%02x", $0) }.joined()
+        #endif
     }
+
+    // Only protocol categories may cross the Windows preview's JSON/UI boundary. An unknown provider
+    // string (including a bucket name) is not an identifier we need to expose.
+    private static func category(_ any: Any?, allowed: Set<String>) -> String? {
+        guard let value = any as? String else { return nil }
+        #if os(Windows)
+        return allowed.contains(value) ? value : "unknown"
+        #else
+        return value
+        #endif
+    }
+    private static let accountTypes: Set<String> = ["apiKey", "chatgpt", "amazonBedrock", "gcp"]
+    private static let planTypes: Set<String> = [
+        "free", "go", "plus", "pro", "prolite", "promax", "team", "self_serve_business_prolite", "self_serve_business_usage_based",
+        "business", "ent26", "hc_consumption", "law", "finserv", "enterprise_cbp_automation", "enterprise_cbp_usage_based",
+        "enterprise", "edu", "edu_plus", "edu_pro", "sci", "sci_plus", "unknown",
+    ]
 
     /// Builds a reading from `account/rateLimits/read` (+ optional `account/read`) results.
     /// Picks the `codex` bucket of `rateLimitsByLimitId`. When the multi-bucket map exists but has no `codex`
@@ -67,15 +94,23 @@ public enum CodexParsing {
         return QuotaReading(readAt: readAt, short: short, weekly: weekly,
                             ordinaryUsageAllowed: result["ordinaryUsageAllowed"] as? Bool,
                             limitReached: reached,
-                            planType: (snapshot["planType"] as? String) ?? (acct?["planType"] as? String),
-                            accountType: acct?["type"] as? String,
+                            planType: category(snapshot["planType"] as? String ?? acct?["planType"] as? String, allowed: planTypes),
+                            accountType: category(acct?["type"], allowed: accountTypes),
                             accountTag: tag(result["accountId"] as? String, salt: salt),
-                            pool: pool)
+                            pool: sanitizedPool(pool))
+    }
+
+    private static func sanitizedPool(_ pool: String?) -> String? {
+        #if os(Windows)
+        return pool.map { $0 == "codex" ? $0 : "other" }
+        #else
+        return pool
+        #endif
     }
 
     public static func account(_ result: [String: Any]?) -> AccountSummary {
         let acct = result?["account"] as? [String: Any]
-        return AccountSummary(type: acct?["type"] as? String, planType: acct?["planType"] as? String,
+        return AccountSummary(type: category(acct?["type"], allowed: accountTypes), planType: category(acct?["planType"], allowed: planTypes),
                               requiresOpenaiAuth: result?["requiresOpenaiAuth"] as? Bool)
     }
 }
@@ -97,7 +132,11 @@ public enum CodexStatusReader {
             "clientInfo": ["name": clientName, "title": "5hSmoo", "version": clientVersion],
         ], timeout: timeout)
         try client.notify("initialized")
+        #if os(Windows)
+        let account = try client.request("account/read", params: ["refreshToken": false], timeout: timeout)
+        #else
         let account = try? client.request("account/read", params: ["refreshToken": false], timeout: timeout)
+        #endif
         var out: [CodexStatus] = []
         for i in 0..<max(1, count) {
             if i > 0 { Thread.sleep(forTimeInterval: interval) }

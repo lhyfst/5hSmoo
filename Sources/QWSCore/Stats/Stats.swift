@@ -124,7 +124,7 @@ public enum StatsCalculator {
         var ends = weeklyGroups.keys.sorted().map { Date(timeIntervalSince1970: Double($0) * 60) }
         if let lastEnd = ends.last, now >= lastEnd, snapshot.currentWeeklyReset != .floating {
             // The latest period has ended and the next one has no reading yet: project it so "本周" is not stale.
-            ends.append(lastEnd.addingTimeInterval((floor(now.timeIntervalSince(lastEnd) / step) + 1) * step))
+            ends.append(lastEnd.addingTimeInterval(((now.timeIntervalSince(lastEnd) / step).rounded(.down) + 1) * step))
         }
         func placeholder(_ start: Date) -> WeeklyStat {
             WeeklyStat(weekStart: start, weekEnd: start.addingTimeInterval(step), usedPercent: nil, isLowerBound: false,

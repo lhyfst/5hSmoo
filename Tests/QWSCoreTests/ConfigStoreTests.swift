@@ -1,3 +1,4 @@
+import Dispatch
 import XCTest
 @testable import QWSCore
 
@@ -25,8 +26,10 @@ final class ConfigStoreTests: XCTestCase {
         let reloaded = try ConfigStore(directory: dir).load()
         XCTAssertEqual(reloaded, b)
         XCTAssertEqual(reloaded.updatedBy, "app")
+        #if !os(Windows)
         let attrs = try FileManager.default.attributesOfItem(atPath: store.configURL.path)
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        #endif
     }
 
     func testStoreLockIsExclusiveAndReleasesAfterThrownMutation() throws {
@@ -42,6 +45,35 @@ final class ConfigStoreTests: XCTestCase {
         next.release()
         next.release()
         XCTAssertEqual(try store.update(by: "test") { $0.paused = true }.revision, 1)
+    }
+
+    func testWriterWaitsForAnotherHolderAndDoubleReleaseDoesNotReleaseItsSuccessor() throws {
+        let store = ConfigStore(directory: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let first = try XCTUnwrap(ExclusiveFileLock.tryAcquire(at: store.lockURL))
+        defer { first.release() }
+        let starting = DispatchSemaphore(value: 0), entered = DispatchSemaphore(value: 0)
+        let finish = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { done.signal() }
+            starting.signal()
+            do {
+                try store.withLock {
+                    entered.signal()
+                    _ = finish.wait(timeout: .now() + 5)
+                }
+            } catch { XCTFail("writer must wait, not fail: \(error)") }
+        }
+        defer { finish.signal() }
+        XCTAssertEqual(starting.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + 0.1), .timedOut)
+        first.release()
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        first.release()
+        XCTAssertNil(ExclusiveFileLock.tryAcquire(at: store.lockURL))
+        finish.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        XCTAssertNotNil(ExclusiveFileLock.tryAcquire(at: store.lockURL))
     }
 
     func testStaleRevisionIsRejected() throws {
@@ -77,14 +109,14 @@ final class ConfigStoreTests: XCTestCase {
 
 /// Review 12-26 v3 P0.1: the install salt is created once and shared, so one account gives one tag from the first read.
 final class InstallSaltTests: XCTestCase {
-    func testSaltIsStableAcrossCallsStoresAndConcurrentFirstReads() throws {
+    func testSaltIsStableAcrossCallsStoresAndConcurrentFirstReads() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoo-salt-\(UUID().uuidString)")
-        let results = NSMutableArray()
-        DispatchQueue.concurrentPerform(iterations: 8) { _ in
-            let s = try? ConfigStore(directory: dir).installSalt()
-            objc_sync_enter(results); results.add(s ?? ""); objc_sync_exit(results)
+        let unique = try await withThrowingTaskGroup(of: String.self) { group in
+            for _ in 0..<8 { group.addTask { try ConfigStore(directory: dir).installSalt() } }
+            var results = Set<String>()
+            for try await salt in group { results.insert(salt) }
+            return results
         }
-        let unique = Set(results.compactMap { $0 as? String })
         XCTAssertEqual(unique.count, 1, "\(unique)")
         XCTAssertFalse(unique.first!.isEmpty)
         // A later state update keeps it; a new store instance (restart) reads the same value.

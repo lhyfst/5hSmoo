@@ -5,7 +5,11 @@ import Foundation
 /// `prerelease` (and in the Git tag / release notes), never in the bundle's short version.
 public enum QWSVersion {
     public static let marketing = "0.4.4"
+    #if os(Windows)
+    public static let prerelease = "windows-preview.1"
+    #else
     public static let prerelease = ""
+    #endif
 
     /// Shown in the app and by `smoo --version`.
     public static var display: String { prerelease.isEmpty ? marketing : "\(marketing)-\(prerelease)" }

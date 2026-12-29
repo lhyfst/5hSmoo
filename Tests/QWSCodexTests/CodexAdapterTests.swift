@@ -66,6 +66,20 @@ final class CodexAdapterTests: XCTestCase {
         XCTAssertEqual(summary.type, "chatgpt")
     }
 
+    func testInvalidWindowNumbersNeverBecomeAnActionableReading() {
+        func window(_ used: Any, minutes: Any = 300, reset: Any = 1_800_000_000) -> WindowReading? {
+            CodexParsing.window(["usedPercent": used, "windowDurationMins": minutes, "resetsAt": reset])
+        }
+        XCTAssertNil(window(true)) // JSON booleans bridge through NSNumber on both platforms.
+        for invalid in ["NaN", "Infinity", "-1", "101", "1e300"] { XCTAssertNil(window(invalid), invalid) }
+        for invalid in ["NaN", "Infinity", "0", "-1", "1.5", "1e300"] {
+            XCTAssertNil(window(1, minutes: invalid)?.windowMinutes, invalid)
+        }
+        for invalid in ["NaN", "-1", "1e300"] { XCTAssertNil(window(1, reset: invalid)?.resetsAt, invalid) }
+        XCTAssertEqual(window("12.5", minutes: "300")?.windowMinutes, 300)
+        XCTAssertEqual(window("12.5")?.usedPercent, 12.5)
+    }
+
     /// v2 P0: when the multi-pool map exists but has no `codex` bucket, the legacy single-bucket field is NOT a
     /// fallback — even if it is labelled `codex` (it was observed labelled `other`). The legacy shape without a
     /// pool map is still accepted; its own `limitId` names the pool.

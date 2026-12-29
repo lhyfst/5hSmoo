@@ -1,6 +1,9 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 
-/// A Codex executable this Mac can run.
+/// A candidate native Codex executable.
 public struct CodexRuntime: Codable, Equatable, Sendable {
     public enum Source: String, Codable, Sendable {
         case configured, environment, desktopApp = "desktop-app", path
@@ -14,6 +17,66 @@ public struct CodexRuntime: Codable, Equatable, Sendable {
 }
 
 public enum CodexRuntimeLocator {
+    #if os(Windows)
+    /// Use native images only. Never search the launch directory, run a shell shim or probe the account store.
+    public static func candidates(configured: String?, environment: [String: String] = ProcessInfo.processInfo.environment,
+                                  home: String = NSHomeDirectory()) -> [CodexRuntime] {
+        let fm = FileManager.default
+        var found: [CodexRuntime] = []
+        func env(_ name: String) -> String? {
+            environment.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        // Drive-relative (C:foo), rooted-but-drive-relative (\foo), UNC and device paths are not local absolutes.
+        func absolute(_ path: String) -> Bool {
+            let prefix = Array(path.utf8.prefix(3))
+            return prefix.count == 3 && ((65...90).contains(prefix[0]) || (97...122).contains(prefix[0]))
+                && prefix[1] == 58 && (prefix[2] == 47 || prefix[2] == 92) && !path.contains("\0")
+                && !path.dropFirst(2).contains(":")
+        }
+        func pathKey(_ p: String) -> String {
+            URL(fileURLWithPath: p).standardizedFileURL.path.replacingOccurrences(of: "\\", with: "/").lowercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        let cwd = pathKey(fm.currentDirectoryPath)
+        func add(_ path: String?, _ source: CodexRuntime.Source) {
+            guard let path, absolute(path), path.lowercased().hasSuffix(".exe") else { return }
+            let native = path.replacingOccurrences(of: "/", with: "\\")
+            // Unlike opening the file for reading, this also works for WindowsApps execution aliases.
+            let flags = native.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+            guard flags != DWORD.max, flags & DWORD(FILE_ATTRIBUTE_DIRECTORY) == 0,
+                  !found.contains(where: { pathKey($0.path) == pathKey(native) }) else { return }
+            found.append(CodexRuntime(path: native, source: source, appBundle: nil, version: nil))
+        }
+        let explicit = env("QWS_CODEX")
+        if env("QWS_REQUIRE_FAKE") == "1" { add(explicit, .environment); return found }
+        if let configured, !configured.isEmpty { add(configured, .configured); return found }
+        if let explicit, !explicit.isEmpty { add(explicit, .environment); return found }
+
+        // The official standalone install creates a stable bin junction; no account/config files are needed.
+        if let dir = env("LOCALAPPDATA"), absolute(dir) {
+            add(dir + "/Programs/OpenAI/Codex/bin/codex.exe", .path)
+            add(dir + "/Microsoft/WindowsApps/codex.exe", .path)
+        }
+        var dirs = (env("PATH") ?? "").split(separator: ";").map { String($0).trimmingCharacters(in: .whitespaces) }
+        if let roaming = env("APPDATA"), absolute(roaming) { dirs.append(roaming + "/npm") }
+        #if arch(arm64)
+        let platform = "win32-arm64", triple = "aarch64-pc-windows-msvc"
+        #else
+        let platform = "win32-x64", triple = "x86_64-pc-windows-msvc"
+        #endif
+        for entry in dirs {
+            let dir = entry.hasPrefix("\"") && entry.hasSuffix("\"") ? String(entry.dropFirst().dropLast()) : entry
+            guard absolute(dir), pathKey(dir) != cwd else { continue }
+            add(dir + "/codex.exe", .path)
+            // npm global optional package, hoisted or nested; also older all-in-one vendor layouts.
+            let scope = dir + "/node_modules/@openai/"
+            for root in [scope + "codex-" + platform, scope + "codex/node_modules/@openai/codex-" + platform, scope + "codex"] {
+                for bin in ["bin", "codex"] { add(root + "/vendor/" + triple + "/" + bin + "/codex.exe", .path) }
+            }
+        }
+        return found
+    }
+    #else
     /// Relative locations of the bundled CLI inside known desktop app bundles (observed, not a stable ABI).
     static let bundleRelativePaths = ["Contents/Resources/codex-cli/bin/codex", "Contents/Resources/codex"]
     static let appNames = ["ChatGPT.app", "Codex.app"]
@@ -62,8 +125,10 @@ public enum CodexRuntimeLocator {
             return r
         }
     }
+    #endif
 }
 
+#if !os(Windows)
 struct ProcessOutput {
     var status: Int32
     var stdout: String
@@ -89,3 +154,4 @@ enum ProcessRunner {
         return ProcessOutput(status: p.terminationStatus, stdout: o, stderr: e)
     }
 }
+#endif

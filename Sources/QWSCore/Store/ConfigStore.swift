@@ -296,6 +296,34 @@ public enum StoreError: Error, CustomStringConvertible, Equatable {
 public final class ConfigStore: @unchecked Sendable {
     public let directory: URL
 
+    #if os(Windows)
+    public init(directory: URL) { self.directory = directory }
+    public convenience init() throws { try self.init(directory: Self.defaultDirectory()) }
+
+    /// Never fall back to the working directory (it can be System32 for background tasks).
+    public static func defaultDirectory() throws -> URL {
+        try windowsDirectory(environment: ProcessInfo.processInfo.environment)
+    }
+
+    static func windowsDirectory(environment: [String: String]) throws -> URL {
+        // Windows environment names are case-insensitive. Require a drive-qualified path with a
+        // directory, not a drive-relative, device, or network share path with different lock/ACL semantics.
+        func value(_ name: String) -> String? {
+            environment.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        let override = value("QWS_HOME").flatMap { $0.isEmpty ? nil : $0 }
+        let source = override ?? value("LOCALAPPDATA") ?? ""
+        let path = source.replacingOccurrences(of: "\\", with: "/")
+        let parts = path.split(separator: "/")
+        guard let drive = parts.first, drive.count == 2, let letter = drive.first, letter.isASCII, letter.isLetter,
+              drive.last == ":", path.hasPrefix("\(drive)/"), parts.count > 1,
+              !parts.contains("."), !parts.contains(".."), !path.utf8.contains(0) else {
+            throw StoreError.io("请将 QWS_HOME 或 LOCALAPPDATA 设为当前用户专用的绝对本地目录 (a private absolute Windows data directory is required)")
+        }
+        let base = URL(fileURLWithPath: path, isDirectory: true)
+        return override == nil ? base.appendingPathComponent("5hSmoo", isDirectory: true) : base
+    }
+    #else
     public init(directory: URL = ConfigStore.defaultDirectory()) {
         self.directory = directory
     }
@@ -333,6 +361,8 @@ public final class ConfigStore: @unchecked Sendable {
     private static func isSafeName(_ s: String) -> Bool {
         !s.isEmpty && !s.contains("/") && !s.hasPrefix(".") && s.count <= 64
     }
+
+    #endif
 
     public var configURL: URL { directory.appendingPathComponent("config.json") }
     public var stateURL: URL { directory.appendingPathComponent("state.json") }
@@ -440,7 +470,7 @@ public final class ConfigStore: @unchecked Sendable {
             try ensureDirectory()
             let line = try ConfigStore.historyEncoder.encode(sample)
             if !FileManager.default.fileExists(atPath: historyURL.path) {
-                FileManager.default.createFile(atPath: historyURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                try StoreFiles.createEmptyFile(at: historyURL)
             }
             var data = line
             data.append(0x0A)
@@ -483,14 +513,12 @@ public final class ConfigStore: @unchecked Sendable {
             data.append(try ConfigStore.historyEncoder.encode(sample))
             data.append(0x0A)
         }
-        try data.write(to: historyURL, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: historyURL.path)
+        try StoreFiles.writeAtomically(data, to: historyURL)
     }
 
     private func ensureDirectory() throws {
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            try StoreFiles.createDirectory(at: directory)
         } catch {
             throw StoreError.io("无法创建 \(directory.path)：\(error.localizedDescription)")
         }
@@ -499,8 +527,7 @@ public final class ConfigStore: @unchecked Sendable {
     func write<T: Encodable>(_ value: T, to url: URL) throws {
         do {
             let data = try ConfigStore.encoder.encode(value)
-            try data.write(to: url, options: [.atomic])
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            try StoreFiles.writeAtomically(data, to: url)
         } catch {
             throw StoreError.io("\(url.lastPathComponent): \(error.localizedDescription)")
         }

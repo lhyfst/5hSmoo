@@ -240,8 +240,7 @@ extension ConfigStore {
 
     /// Non-blocking exclusive lock held for a whole send-and-verify cycle (shared by app and CLI).
     public func tryAcquireExecutorLock() -> ExclusiveFileLock? {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
+        guard (try? StoreFiles.createDirectory(at: directory)) != nil else { return nil }
         return ExclusiveFileLock.tryAcquire(at: executorLockURL)
     }
 
@@ -249,8 +248,7 @@ extension ConfigStore {
     public func anchorSandboxDirectory() throws -> URL {
         let url = directory.appendingPathComponent("anchor-sandbox", isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            try StoreFiles.createDirectory(at: url)
         } catch {
             throw StoreError.io("无法创建 \(url.path)：\(error.localizedDescription)")
         }
