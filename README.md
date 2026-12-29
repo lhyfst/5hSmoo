@@ -14,14 +14,6 @@ Suppose you work **08:00–12:00**. If your first request is at 08:00, the reset
 
 ## Install
 
-### Windows x64 preview
-
-1. Sign in to GitHub and open [Windows builds on `feat/windows-cli`](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=branch%3Afeat%2Fwindows-cli). Choose a successful run that lists **`5hSmoo-Windows-x64`** under **Artifacts**. This is an **unsigned development build**, not the stable macOS release.
-2. Extract the downloaded artifact ZIP. Compare `Get-FileHash .\5hSmoo-Windows-x64.zip` in PowerShell with the included `.sha256`, then extract that inner ZIP. Keep both executables and the DLLs together in the `5hSmoo-Windows-x64` folder. Double-click **`5hSmoo.exe`** for the desktop app (Chinese interface); **`smoo.exe`** is the [PowerShell CLI](CLI.md#windows-x64).
-3. The app starts offline. Edit work hours and opening times, choose **预览草稿** (preview), then **保存预览** (save) if the times look right. Windows **does not open quota windows or resume tasks**. To read live quota, sign in to a trusted native `codex.exe` and click **刷新额度** (refresh). Codex is not needed to plan.
-
-To uninstall, quit the app and delete the extracted program folder. Your plan stays in `%LOCALAPPDATA%\5hSmoo` by default.
-
 ### macOS (stable)
 
 **From an app package:** Open the [latest stable release](https://github.com/lhyfst/5hSmoo/releases/latest). If a notarized app ZIP is available for your computer, unzip it, drag `5hSmoo.app` into Applications, and open it. If you see only `Source code (zip)`, build from source instead.
@@ -44,6 +36,16 @@ Prefer a notarized app from Releases. Verify its checksum, signature and notariz
 If no suitable package is available for this computer, build and install from source.
 Keep my schedule and automatic sending settings unchanged. Tell me the install path and version.
 ```
+
+### Windows x64 (preview)
+
+The Windows preview can show your Codex quota and save a local schedule. Automatic opening and task resumption are currently available only on macOS.
+
+1. Sign in to GitHub and open [Windows preview builds](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=is%3Asuccess). Choose a successful run and download **`5hSmoo-Windows-x64`** under **Artifacts**. The preview is unsigned.
+2. Extract the download. In PowerShell, run `Get-FileHash .\5hSmoo-Windows-x64.zip` and compare the result with the included `.sha256` file. Extract the inner ZIP and keep both executables and the DLLs together. Double-click **`5hSmoo.exe`** to open the desktop app (currently in Chinese); `smoo.exe` is the [command-line interface](CLI.md#windows-x64).
+3. Enter your work hours and planned opening times, preview the schedule, then save it. This works offline. To see your current quota, sign in to the native Codex CLI and refresh the quota in 5hSmoo.
+
+To uninstall, quit the app and delete the extracted folder. Your saved schedule stays in `%LOCALAPPDATA%\5hSmoo`.
 
 ## Set your schedule on macOS
 
@@ -82,6 +84,7 @@ Don’t enable automatic sending or add continuation marks for me.
 
 ## TODO
 
-- [ ] Bring scheduled opening and continuation to Windows; add Linux support.
+- [ ] Windows: open quota windows on schedule and resume interrupted tasks at openings the user marks for continuation.
+- [ ] Add Linux support.
 - [ ] Support five-hour sessions on [Claude Pro / Max (Claude Code)](https://support.claude.com/en/articles/11647753) and eligible models on [MiniMax M Plan Go / Explore / Build](https://platform.minimax.io/docs/m-plan/usage-rules).
 - [ ] Track rolling five-hour usage on [GLM Coding Plan Lite / Pro / Max](https://docs.z.ai/devpack/overview) and [Kimi Code (Kimi Plus and above)](https://www.kimi.com/code/docs/en/kimi-code/membership.html).

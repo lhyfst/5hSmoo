@@ -14,14 +14,6 @@ ChatGPT Plus 有五小时额度限制。在 macOS 上，5hSmoo 帮你提前开�
 
 ## 安装
 
-### Windows x64 预览版
-
-1. 登录 GitHub，打开 [Windows 开发分支构建页](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=branch%3Afeat%2Fwindows-cli)，选一次成功且有下载包的构建，在 **Artifacts** 中下载 **`5hSmoo-Windows-x64`**。这是**未签名的开发版**，不是 Releases 的 macOS 稳定版。
-2. 先解压下载的 ZIP，在 PowerShell 中用 `Get-FileHash .\5hSmoo-Windows-x64.zip` 与随附 `.sha256` 文件核对，再解压这个内层 ZIP。保留 `5hSmoo-Windows-x64` 文件夹中的两个程序和 DLL：双击 **`5hSmoo.exe`** 打开图形界面；**`smoo.exe`** 供 [PowerShell 命令行](CLI.md#windows-x64)使用。
-3. 启动时只读本机计划，不联网查额度。填好工作时段和开窗时刻，点「**预览草稿**」，核对后再点「**保存预览**」。Windows 版**不实际开窗，也不续跑任务**。排计划不需要 Codex；想查看实时额度，先在可信的原生 `codex.exe` 中登录，再点「**刷新额度**」。
-
-卸载时退出程序、删除解压的程序目录即可。已保存的计划默认保留在 `%LOCALAPPDATA%\5hSmoo`。
-
 ### macOS 稳定版
 
 **从安装包安装：** 打开[最新稳定版 Release](https://github.com/lhyfst/5hSmoo/releases/latest)。如果有适合本机的已公证 App 压缩包，解压后把 `5hSmoo.app` 拖进「应用程序」，双击打开即可。如果只有 `Source code (zip)`，请从源码安装。
@@ -44,6 +36,16 @@ bash scripts/build_app.sh
 没有合适的安装包，就从源码编译安装。不要改动我的计划和自动发送设置。
 最后告诉我安装位置和版本。
 ```
+
+### Windows x64 预览版
+
+Windows 预览版可以查看 Codex 额度、保存本机计划。到点自动开窗、续跑中断任务，目前仅 macOS 支持。
+
+1. 登录 GitHub，打开 [Windows 预览版构建页](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=is%3Asuccess)，选择一次成功的构建，在 **Artifacts** 下下载 **`5hSmoo-Windows-x64`**。预览版尚未签名。
+2. 解压下载的文件。在 PowerShell 中运行 `Get-FileHash .\5hSmoo-Windows-x64.zip`，与随附 `.sha256` 文件中的校验值核对，再解压内层 ZIP。保留同目录的两个程序和 DLL。双击 **`5hSmoo.exe`** 打开图形界面；`smoo.exe` 是[命令行工具](CLI.md#windows-x64)。
+3. 填好工作时段和计划开窗时刻，点「预览草稿」，核对后再点「保存预览」。排计划可以离线使用。要看实时额度，先登录原生 Codex CLI，再点「刷新额度」。
+
+卸载时退出程序、删除解压的程序目录即可。已保存的计划仍在 `%LOCALAPPDATA%\5hSmoo`。
 
 ## 在 macOS 上设置每日计划
 
@@ -81,6 +83,7 @@ bash scripts/build_app.sh
 
 ## TODO
 
-- [ ] 为 Windows 加入定时开窗与续跑，并支持 Linux。
+- [ ] Windows：按保存的计划自动开窗，并在用户标记「开窗＋继续」的时刻续跑中断任务。
+- [ ] 支持 Linux。
 - [ ] 适配 [Claude Pro / Max（Claude Code）](https://support.claude.com/en/articles/11647753) 和 [MiniMax M Plan Go / Explore / Build](https://platform.minimax.cn/docs/m-plan/usage-rules) 适用模型的五小时会话窗口。
 - [ ] 支持 [GLM Coding Plan Lite / Pro / Max](https://docs.bigmodel.cn/cn/coding-plan/overview)、[Kimi Code（Kimi Plus 及以上）](https://www.kimi.com/zh-cn/help/kimi-code/benefits) 的滚动五小时额度统计。
