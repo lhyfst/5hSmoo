@@ -1,0 +1,37 @@
+name: Windows x64 preview
+
+on:
+  push:
+    branches: [feat/windows-cli, main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install official Swift 6.3.3 x64
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.3.3-release
+          swift-build: 6.3.3-RELEASE
+          cache: true
+      - name: Check native Windows build environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $target = (swiftc -print-target-info | Out-String | ConvertFrom-Json)
+          if ($target.target.triple -notmatch '^x86_64-unknown-windows-msvc') { throw "Unexpected target: $($target.target.triple)" }
+          swift --version
+          $target.paths | ConvertTo-Json -Depth 4
+          Get-Command swiftc | Select-Object -ExpandProperty Source
+          dotnet --list-sdks
