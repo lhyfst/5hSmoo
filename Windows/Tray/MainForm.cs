@@ -17,17 +17,22 @@ internal sealed class MainForm : Form
     private readonly Bitmap logo;
     private readonly Font titleFont, sectionFont;
     private readonly Label quotaNote = Caption("正在读取本机状态…"), shortQuota = Caption("—"), weekQuota = Caption("—"),
-        planName = Caption("正在读取本机计划…"), planNote = Caption("预览不会写入；保存前会再次确认。");
+        planName = Caption("正在读取本机计划…"), planNote = Caption("预览不会写入；保存前会再次确认。"),
+        authNote = Caption("正在读取本机授权…"), schedulerNote = Caption("正在启动本机调度器…");
     private readonly Button refresh = ActionButton("刷新额度"), reload = ActionButton("重新载入"),
-        defaults = ActionButton("填入默认排程"), preview = ActionButton("预览草稿"), save = ActionButton("保存预览", true);
-    private readonly TextBox blocks = Editor("工作时段"), openings = Editor("计划开窗"), windows = Editor("预计刷新时刻");
-    private bool planBusy, quotaBusy, filling, dirty;
+        defaults = ActionButton("填入默认排程"), preview = ActionButton("预览草稿"), save = ActionButton("保存预览", true),
+        openingSwitch = ActionButton("自动开窗：状态未知"), continuationSwitch = ActionButton("自动续跑：状态未知");
+    private readonly TextBox blocks = Editor("工作时段"), openings = Editor("计划开窗"), continueAt = Editor("续跑时刻"), windows = Editor("预计刷新时刻");
+    private Task worker = Task.CompletedTask;
+    private string profileName = "";
+    private bool planBusy, quotaBusy, filling, dirty, openingEnabled, continuationEnabled;
     private int? revision;
     private (Draft draft, int revision)? reviewed;
 
     public MainForm(Client cli, Func<string, bool>? confirm = null, bool testing = false)
     {
         this.cli = cli;
+        openingSwitch.Name = "OpeningSwitch"; continuationSwitch.Name = "ContinuationSwitch";
         this.confirm = confirm ?? (s => MessageBox.Show(this, s, "5hSmoo · 确认", MessageBoxButtons.YesNo,
             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
         using (var resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("Smoo.Brand.ico")!)
@@ -51,7 +56,7 @@ internal sealed class MainForm : Form
         var title = Caption("5hSmoo"); title.Font = titleFont; title.ForeColor = Ink; header.Controls.Add(title, 1, 0);
         var badge = Caption("WINDOWS 预览"); badge.ForeColor = Amber; badge.Anchor = AnchorStyles.Right; header.Controls.Add(badge, 2, 0);
         Row(page, header);
-        Row(page, Caption("查看 Codex 额度，安排自己的工作日。Windows 预览版不会自动发送开窗或续跑请求。"));
+        Row(page, Caption("查看 Codex 额度，安排工作日。自动开窗与自动续跑默认关闭。"));
 
         var quotaCard = Card(page);
         Row(quotaCard, Heading("额度状态", refresh)); Row(quotaCard, quotaNote);
@@ -61,23 +66,33 @@ internal sealed class MainForm : Form
         shortQuota.ForeColor = weekQuota.ForeColor = Ink;
         Row(quotaCard, quotas);
 
+        var authCard = Card(page);
+        var authTitle = Caption("自动执行"); authTitle.Font = sectionFont; authTitle.ForeColor = Ink; Row(authCard, authTitle);
+        Row(authCard, Caption("开窗会发少量真实订阅请求；续跑沿用原对话权限，不跳过审批。"));
+        var switches = Flow(); switches.Controls.AddRange([openingSwitch, continuationSwitch]); Row(authCard, switches);
+        Row(authCard, authNote); Row(authCard, schedulerNote);
+
         var planCard = Card(page); Row(planCard, Heading("工作日程", reload)); Row(planCard, planName);
-        var editGrid = Grid(2);
-        editGrid.Controls.Add(Caption("工作时段 · 每行一段（08:00-12:00）"), 0, 0);
-        editGrid.Controls.Add(Caption("计划开窗 · 每行一个（05:00）"), 1, 0);
-        editGrid.Controls.Add(blocks, 0, 1); editGrid.Controls.Add(openings, 1, 1); Row(planCard, editGrid);
+        var editGrid = Grid(3);
+        editGrid.Controls.Add(Caption("工作时段（08:00-12:00）"), 0, 0);
+        editGrid.Controls.Add(Caption("计划开窗（05:00）"), 1, 0);
+        editGrid.Controls.Add(Caption("续跑时刻（可留空）"), 2, 0);
+        editGrid.Controls.Add(blocks, 0, 1); editGrid.Controls.Add(openings, 1, 1); editGrid.Controls.Add(continueAt, 2, 1); Row(planCard, editGrid);
+        Row(planCard, Caption("每行一项。续跑只选已有开窗时刻，未选的时刻按普通开窗处理。"));
         var actions = Flow(); actions.Controls.AddRange([defaults, preview, save]); Row(planCard, actions);
         Row(planCard, Caption("计划开窗 → 预计刷新（约 5 小时后，不代表已经开窗）"));
         windows.ReadOnly = true; windows.Height = 44; windows.BackColor = Mist; Row(planCard, windows);
         Row(planCard, planNote);
         var hide = ActionButton("隐藏到托盘");
-        var footer = Flow(); footer.Controls.Add(hide); footer.Controls.Add(Caption("关闭窗口或选择托盘菜单「退出」会结束程序。")); Row(page, footer);
+        var footer = Flow(); footer.Controls.Add(hide); footer.Controls.Add(Caption("隐藏继续调度；关闭窗口或从托盘退出会结束本实例。")); Row(page, footer);
         menu.Items.Add("显示主窗口", null, (_, _) => RestoreWindow());
         menu.Items.Add("退出 5hSmoo", null, (_, _) => Close());
         tray.Text = "5hSmoo · 额度与日程"; tray.Icon = brand; tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => RestoreWindow();
         hide.Click += (_, _) => Hide();
-        blocks.TextChanged += Edited; openings.TextChanged += Edited;
+        blocks.TextChanged += Edited; openings.TextChanged += Edited; continueAt.TextChanged += Edited;
+        openingSwitch.Click += async (_, _) => await Toggle(false);
+        continuationSwitch.Click += async (_, _) => await Toggle(true);
         refresh.Click += async (_, _) => await RefreshQuota(false);
         reload.Click += async (_, _) => await LoadPlan();
         defaults.Click += (_, _) => FillDefault();
@@ -85,13 +100,17 @@ internal sealed class MainForm : Form
         UpdateButtons();
         if (!testing) {
             tray.Visible = true;
-            Shown += async (_, _) => await Task.WhenAll(LoadPlan(), RefreshQuota(true));
+            Shown += async (_, _) => {
+                var progress = new Progress<string>(s => { if (!stop.IsCancellationRequested) schedulerNote.Text = s; });
+                worker = Task.Run(() => SchedulerWorker.Run(progress, stop.Token));
+                await Task.WhenAll(LoadPlan(), RefreshQuota(true));
+            };
         }
     }
 
     private static Label Caption(string text) => new() { Text = text, ForeColor = Muted, AutoSize = true,
         Anchor = AnchorStyles.Left, Margin = new Padding(3, 4, 3, 4), UseMnemonic = false };
-    private static TextBox Editor(string label) => new() { AccessibleName = label, Multiline = true, WordWrap = true,
+    private static TextBox Editor(string label) => new() { Name = label, AccessibleName = label, Multiline = true, WordWrap = true,
         ScrollBars = ScrollBars.Vertical, Height = 90, MaxLength = 4096, Dock = DockStyle.Top, BorderStyle = BorderStyle.FixedSingle };
     private static Button ActionButton(string text, bool primary = false) => new() { Text = text, AutoSize = true,
         FlatStyle = FlatStyle.Flat, ForeColor = primary ? Color.White : Blue, BackColor = primary ? Blue : Color.White,
@@ -129,7 +148,11 @@ internal sealed class MainForm : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { tray.Dispose(); menu.Dispose(); stop.Dispose(); logo.Dispose(); brand.Dispose(); titleFont.Dispose(); sectionFont.Dispose(); }
+        if (disposing && !IsDisposed) {
+            // Do not leave a child behind when Application.Run returns. The supervisor runs entirely off the UI thread.
+            stop.Cancel(); worker.GetAwaiter().GetResult();
+            tray.Dispose(); menu.Dispose(); stop.Dispose(); logo.Dispose(); brand.Dispose(); titleFont.Dispose(); sectionFont.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -165,8 +188,10 @@ internal sealed class MainForm : Form
     private void UpdateButtons()
     {
         bool ready = !planBusy && revision.HasValue;
-        blocks.ReadOnly = openings.ReadOnly = planBusy; reload.Enabled = defaults.Enabled = !planBusy;
-        preview.Enabled = ready; save.Enabled = ready && reviewed.HasValue;
+        blocks.ReadOnly = openings.ReadOnly = continueAt.ReadOnly = planBusy; reload.Enabled = defaults.Enabled = !planBusy;
+        preview.Enabled = openingSwitch.Enabled = continuationSwitch.Enabled = ready; save.Enabled = ready && reviewed.HasValue;
+        openingSwitch.Text = !revision.HasValue ? "自动开窗：状态未知" : openingEnabled ? "关闭自动开窗" : "开启自动开窗";
+        continuationSwitch.Text = !revision.HasValue ? "自动续跑：状态未知" : continuationEnabled ? "关闭自动续跑" : "开启自动续跑";
     }
     private void Edited(object? sender, EventArgs e)
     {
@@ -178,20 +203,25 @@ internal sealed class MainForm : Form
     private void Fill(Draft d)
     {
         filling = true;
-        try { blocks.Text = Draft.Lines(d.Blocks); openings.Text = Draft.Lines(d.Openings); }
+        try { blocks.Text = Draft.Lines(d.Blocks); openings.Text = Draft.Lines(d.Openings); continueAt.Text = Draft.Lines(d.ContinueAt); }
         finally { filling = false; }
     }
     internal void FillDefault()
     {
         Fill(Draft.Standard); Edited(null, EventArgs.Empty); planNote.Text = "默认排程已填入草稿，尚未保存。";
     }
-    private static string DisplayWindows(Window[] planned) => planned.Length == 0 ? "无计划开窗。" :
-        string.Join("     ·     ", planned.Select(w => $"{w.Start} → {(string.CompareOrdinal(w.Refresh, w.Start) < 0 ? "次日 " : "")}{w.Refresh}"));
+    private static string DisplayWindows(Window[] planned, string[] marks) => planned.Length == 0 ? "无计划开窗。" :
+        string.Join("     ·     ", planned.Select(w => $"{w.Start} → {(string.CompareOrdinal(w.Refresh, w.Start) < 0 ? "次日 " : "")}{w.Refresh}{(marks.Contains(w.Start) ? "（可续跑）" : "")}"));
+    private void SetRevision(int rev)
+    {
+        revision = rev; planName.Text = $"{profileName}   ·   本机修订 {rev}";
+    }
+    private string PermissionSummary() => $"自动开窗：{(openingEnabled ? "已开启" : "已关闭")}　·　自动续跑：{(continuationEnabled ? "已开启" : "已关闭")}";
     private void Loaded(int rev, Profile? p, Window[] planned)
     {
-        var draft = Draft.FromProfile(p); Fill(draft); revision = rev; reviewed = null; dirty = false;
-        var name = p == null ? "未设置方案" : string.Concat((p.Name ?? "当前方案").Where(c => !char.IsControl(c)).Take(40));
-        planName.Text = $"{name}   ·   本机修订 {rev}"; windows.Text = DisplayWindows(planned);
+        var draft = Draft.FromProfile(p); Fill(draft); reviewed = null; dirty = false;
+        profileName = p == null ? "未设置方案" : string.Concat((p.Name ?? "当前方案").Where(c => !char.IsControl(c)).Take(40));
+        SetRevision(rev); windows.Text = DisplayWindows(planned, p?.ContinueAt ?? []);
     }
     private async Task WithPlan(Func<Task> work, bool saving = false)
     {
@@ -202,38 +232,56 @@ internal sealed class MainForm : Form
             reviewed = null; planNote.Text = SafeError(e);
             if (saving || e is UiError { Conflict: true }) {
                 revision = null;
-                if (saving && e is not UiError { Conflict: true }) planNote.Text += " 保存结果未确认，请重新载入。";
+                if (saving && e is not UiError { Conflict: true }) planNote.Text += " 操作结果未确认，请重新载入。";
                 windows.Text = "预览已失效。";
             }
+            if (!revision.HasValue) { authNote.Text = "当前授权状态未知，请重新载入。"; planName.Text = "待重新载入"; }
         } catch (Exception) when (stop.IsCancellationRequested) { }
         finally { planBusy = false; if (!stop.IsCancellationRequested) UpdateButtons(); }
     }
     internal Task LoadPlan() => WithPlan(async () => {
         if (dirty && !confirm("重新载入会用本机方案替换当前草稿。继续？")) return;
-        revision = null; reviewed = null; planNote.Text = "正在读取计划…";
+        revision = null; reviewed = null; planNote.Text = "正在读取计划…"; authNote.Text = "正在读取本机授权…"; UpdateButtons();
         var p = await cli.Show(stop.Token); if (stop.IsCancellationRequested) return;
         Loaded(p.Revision, p.Profiles.SingleOrDefault(row => row.Id == p.ActiveProfileID), p.Windows);
+        openingEnabled = p.OpeningEnabled; continuationEnabled = p.ContinuationEnabled; authNote.Text = PermissionSummary();
         planNote.Text = "当前为本机计划；编辑后请先预览，再保存。";
     });
+    internal Task Toggle(bool continuation) => WithPlan(async () => {
+        if (revision is not int rev) return;
+        bool enable = !(continuation ? continuationEnabled : openingEnabled);
+        string feature = continuation ? "自动续跑" : "自动开窗";
+        string action = continuation
+            ? "当自动开窗也已开启，只在已标记的开窗时刻、确认额度恢复且对话因额度中断后，才向原对话发送「继续」。这是真实订阅请求，后续任务可能继续消耗额度。沿用原对话权限，不跳过审批。"
+            : "在已保存的计划开窗时刻，条件满足时会向当前登录的 Codex 订阅发送少量真实请求，可能消耗额度。未单独授权续跑时，只执行普通开窗。";
+        if (enable && !confirm($"开启{feature}？\n\n{action}\n\n仅对已保存的计划生效。关闭后不再新派发，已发送的请求无法撤回。")) return;
+        authNote.Text = "正在更新本机授权…";
+        var p = await cli.Authorize(continuation, enable, rev, stop.Token); if (stop.IsCancellationRequested) return;
+        openingEnabled = p.OpeningEnabled; continuationEnabled = p.ContinuationEnabled; SetRevision(p.Revision);
+        authNote.Text = PermissionSummary() + (enable ? "" : "。该项不再新派发。");
+        reviewed = null;
+        if (dirty) { windows.Text = "请预览新的草稿。"; planNote.Text = "授权已更新，草稿未保存，请重新预览。"; }
+        else planNote.Text = "已更新授权；工作日程未改变。";
+    }, saving: true);
     internal Task PreviewPlan() => WithPlan(async () => {
         if (revision is not int rev) return;
-        reviewed = null; var draft = Draft.Parse(blocks.Text, openings.Text); planNote.Text = "正在预览，不写入…";
+        reviewed = null; var draft = Draft.Parse(blocks.Text, openings.Text, continueAt.Text); planNote.Text = "正在预览，不写入…";
         var p = await cli.Edit(false, draft, rev, stop.Token); if (stop.IsCancellationRequested) return;
         // Always save the exact argument snapshot whose effects were just reviewed.
-        reviewed = (draft, p.Revision); windows.Text = DisplayWindows(p.Windows);
+        reviewed = (draft, p.Revision); windows.Text = DisplayWindows(p.Windows, p.Profile.ContinueAt);
         planNote.Text = $"已预览修订 {p.Revision} 的草稿，尚未保存。";
     });
     internal Task SavePlan() => WithPlan(async () => {
         if (reviewed is not { } snapshot || revision != snapshot.revision) return;
-        if (!confirm($"将此预览保存到本机（基于修订 {snapshot.revision}）？\n\n工作时段：{Human(snapshot.draft.Blocks)}\n计划开窗：{Human(snapshot.draft.Openings)}\n\n此操作不会授权或发送任何请求。")) return;
+        if (!confirm($"将此预览保存到本机（基于修订 {snapshot.revision}）？\n\n工作时段：{Human(snapshot.draft.Blocks)}\n计划开窗：{Human(snapshot.draft.Openings)}\n续跑时刻：{Human(snapshot.draft.ContinueAt)}\n\n不会改变授权开关；已开启的自动执行将按新计划运行。")) return;
         reviewed = null; planNote.Text = "正在保存已确认的预览…";
         var p = await cli.Edit(true, snapshot.draft, snapshot.revision, stop.Token); if (stop.IsCancellationRequested) return;
-        Loaded(p.Revision, p.Profile, p.Windows); planNote.Text = "已保存到本机；没有发送或授权任何请求。";
+        Loaded(p.Revision, p.Profile, p.Windows); planNote.Text = "已保存到本机；授权开关未改变。";
     }, saving: true);
     private static string Human(string csv) => csv == "none" ? "无（清空）" : csv.Replace(",", "、");
 
     internal (bool canPreview, bool canSave, string blocks, string openings, string note, string quota, string shortText, string windows) State =>
         (preview.Enabled, save.Enabled, blocks.Text, openings.Text, planNote.Text, quotaNote.Text, shortQuota.Text, windows.Text);
-    internal bool HasLayout => IsHandleCreated && blocks.Width > 120 && openings.Left > blocks.Left &&
+    internal bool HasLayout => IsHandleCreated && blocks.Width > 120 && openings.Left > blocks.Left && continueAt.Left > openings.Left &&
         preview.Width > 0 && save.Left >= preview.Right && windows.Width > 240 && menu.Items.Count == 2;
 }

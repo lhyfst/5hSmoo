@@ -17,17 +17,22 @@ internal static class LocalCli
     public static Task<string> Run(string[] arguments, CancellationToken stop) =>
         Task.Run(() => RunProcess(arguments, stop), stop);
 
-    private static async Task<string> RunProcess(string[] arguments, CancellationToken stop)
+    internal static ProcessStartInfo StartInfo(string[] arguments)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "smoo.exe");
         if (!File.Exists(path)) throw new UiError("未找到同目录的 smoo.exe，请完整解压 Windows 安装包。");
-        using var child = new Process();
-        child.StartInfo = new ProcessStartInfo(path) {
+        var info = new ProcessStartInfo(path) {
             WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
-        foreach (var arg in arguments) child.StartInfo.ArgumentList.Add(arg);
+        foreach (var arg in arguments) info.ArgumentList.Add(arg);
+        return info;
+    }
+
+    private static async Task<string> RunProcess(string[] arguments, CancellationToken stop)
+    {
+        using var child = new Process { StartInfo = StartInfo(arguments) };
         stop.ThrowIfCancellationRequested();
         if (!child.Start()) throw new UiError("无法启动随包的 smoo.exe。");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -39,8 +44,8 @@ internal static class LocalCli
             var output = Drain(child.StandardOutput, true, limit.Token);
             var errors = Drain(child.StandardError, false, limit.Token);
             await Task.WhenAll(output, errors, child.WaitForExitAsync(limit.Token)).WaitAsync(limit.Token);
-            if (child.ExitCode == 3 && arguments[0] == "plan")
-                throw new UiError("计划已在别处修改。请重新载入，核对草稿后再预览。", conflict: true);
+            if (child.ExitCode == 3 && arguments[0] is "plan" or "automation" or "continue")
+                throw new UiError("本机设置已在别处修改。请重新载入，核对计划和授权后重试。", conflict: true);
             if (child.ExitCode == 4 && arguments[0] == "status")
                 throw QuotaUnavailable(await output);
             if (child.ExitCode != 0)
@@ -91,19 +96,23 @@ internal sealed record Quota(double? UsedPercent, int? WindowMinutes, DateTimeOf
 internal sealed record Reading(Quota? Short, Quota? Weekly);
 internal sealed record Status(string Source, JsonElement ReadError, Reading? Reading);
 internal sealed record WorkBlock(string Start, string End);
-internal sealed record Profile(string Id, string Name, string[] OpeningTimes, WorkBlock[] WorkBlocks);
+internal sealed record Profile(string Id, string Name, string[] OpeningTimes, WorkBlock[] WorkBlocks, [property: JsonRequired] string[] ContinueAt);
 internal sealed record Window(string Start, string Refresh);
-internal sealed record Plan([property: JsonRequired] int Revision, [property: JsonRequired] string? ActiveProfileID, Profile[] Profiles, Window[] Windows);
+internal sealed record Permissions([property: JsonRequired] int Revision, [property: JsonRequired] bool OpeningEnabled,
+    [property: JsonRequired] bool ContinuationEnabled);
+internal sealed record Plan([property: JsonRequired] int Revision, [property: JsonRequired] string? ActiveProfileID, Profile[] Profiles, Window[] Windows,
+    [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled);
 internal sealed record Change([property: JsonRequired] int Revision, [property: JsonRequired] bool Applied, Profile Profile, Window[] Windows);
 
-internal sealed record Draft(string Blocks, string Openings)
+internal sealed record Draft(string Blocks, string Openings, string ContinueAt)
 {
     public const string DefaultBlocks = "08:00-12:00,13:00-18:00,18:00-23:00";
     public const string DefaultOpenings = "05:00,10:00,15:00,20:00";
-    public static readonly Draft Standard = new(DefaultBlocks, DefaultOpenings);
+    public static readonly Draft Standard = new(DefaultBlocks, DefaultOpenings, "none");
 
-    public static Draft FromProfile(Profile? profile) => profile == null ? new("none", "none") :
-        Parse(string.Join(',', profile.WorkBlocks.Select(b => b.Start + "-" + b.End)), string.Join(',', profile.OpeningTimes));
+    public static Draft FromProfile(Profile? profile) => profile == null ? new("none", "none", "none") :
+        Parse(string.Join(',', profile.WorkBlocks.Select(b => b.Start + "-" + b.End)), string.Join(',', profile.OpeningTimes),
+            string.Join(',', profile.ContinueAt));
 
     public static string Lines(string value) => value == "none" ? "" : value.Replace(",", Environment.NewLine);
     private static string[] Items(string text) => text.Split(['\r', '\n', ',', '，', '、'],
@@ -116,10 +125,11 @@ internal sealed record Draft(string Blocks, string Openings)
             throw new UiError("请用 24 小时制 HH:mm，如 08:00；24:00 只能用作结束时间。");
         return t.Hour * 60 + t.Minute;
     }
-    public static Draft Parse(string blocks, string openings)
+    public static Draft Parse(string blocks, string openings, string continueAt)
     {
         var b = Items(blocks.Replace('–', '-'));
         var o = Items(openings);
+        var c = Items(continueAt);
         var ranges = new List<(int Start, int End)>();
         foreach (var block in b) {
             var pair = block.Split('-');
@@ -131,7 +141,9 @@ internal sealed record Draft(string Blocks, string Openings)
             ranges.Add((start, end));
         }
         if (o.Select(t => Minute(t)).Distinct().Count() != o.Length) throw new UiError("开窗时刻不能重复。");
-        return new(List(b), List(o));
+        if (c.Select(t => Minute(t)).Distinct().Count() != c.Length) throw new UiError("续跑时刻不能重复。");
+        if (c.Except(o, StringComparer.Ordinal).Any()) throw new UiError("续跑时刻必须是左侧已列出的计划开窗时刻；不需要时请留空。");
+        return new(List(b), List(o), List(c));
     }
 }
 
@@ -152,10 +164,18 @@ internal sealed class Client(Func<string[], CancellationToken, Task<string>> run
         return plan;
     }
 
+    public async Task<Permissions> Authorize(bool continuation, bool enabled, int expected, CancellationToken stop)
+    {
+        var p = await Read<Permissions>([continuation ? "continue" : "automation", enabled ? "on" : "off",
+            "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
+        if (p.Revision <= expected || (continuation ? p.ContinuationEnabled : p.OpeningEnabled) != enabled) throw new JsonException();
+        return p;
+    }
+
     public async Task<Change> Edit(bool apply, Draft draft, int expected, CancellationToken stop)
     {
         var plan = await Read<Change>(["plan", apply ? "apply" : "preview", "--blocks", draft.Blocks,
-            "--open", draft.Openings, "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
+            "--open", draft.Openings, "--continue-at", draft.ContinueAt, "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
         if (plan.Applied != apply || (apply ? plan.Revision <= expected : plan.Revision != expected) ||
             plan.Profile == null || plan.Windows == null) throw new JsonException();
         return plan;

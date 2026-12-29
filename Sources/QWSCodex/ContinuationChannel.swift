@@ -109,7 +109,7 @@ public final class LiveThreadGateway: ThreadGateway, @unchecked Sendable {
             let limits = try c.request("account/rateLimits/read", params: ["excludeResetCreditDetails": true])
             let r = CodexParsing.reading(rateLimits: limits, account: login, readAt: Date(), salt: account.salt)
             guard r.accountType == "chatgpt", r.planType == "plus", r.pool == "codex", r.accountTag == account.tag,
-                  r.ordinaryUsageAllowed == true, !r.limitReached else { throw ContinuationCancelled() }
+                  r.ordinaryUsageAllowed == true, !r.limitReached, authorize() else { throw ContinuationCancelled() }
             do {
                 // No model/cwd/sandbox/approval/config overrides, and no history hydration.
                 let reply = try c.request("thread/resume", params: ["threadId": threadId, "excludeTurns": true], timeout: 60)
@@ -174,7 +174,7 @@ public final class ContinuationClient: @unchecked Sendable {
         do { try process.run() } catch { throw AppServerError.launchFailed("进程无法启动") }
         let output = stdoutPipe.fileHandleForReading
         #if os(Windows)
-        WindowsPipeReader.start(output, whileOpen: { [weak self] in self?.isOpen == true }, ingest: { [weak self] in self?.ingest($0) })
+        WindowsPipeReader.start(output, process: process, whileOpen: { [weak self] in self?.isOpen == true }, ingest: { [weak self] in self?.ingest($0) })
         #else
         output.readabilityHandler = { [weak self] h in self?.ingest(h.availableData) }
         #endif

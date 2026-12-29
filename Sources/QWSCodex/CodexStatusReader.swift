@@ -105,12 +105,30 @@ public enum CodexParsing {
         let (short, weekly) = QuotaReading.assign(windows: windows)
         let reached = snapshot["rateLimitReachedType"].map { !($0 is NSNull) } ?? false
         let acct = account?["account"] as? [String: Any]
+        let snapshotPlan = snapshot["planType"] as? String, loginPlan = acct?["planType"] as? String
+        let snapshotID = result["accountId"] as? String
+        #if os(Windows)
+        // Only the usage backend's owner identifies the pool. Never use email, userId, a plan
+        // name or another plausible-looking field as a fallback. Contradictory evidence cannot authorize.
+        let routingID = (account?["workspaceRouting"] as? [String: Any])?["chatgptAccountId"] as? String
+        let sameOwner = routingID == nil || routingID == snapshotID
+        let samePlan = snapshotPlan == nil || loginPlan == nil || snapshotPlan == loginPlan
+        // In 0.180 the backend's accountId alone is NOT validated. Codex returns a non-null
+        // ordinaryUsageAllowed only after matching both backend account and user to active auth.
+        // A real false can identify exhaustion; it can never authorize an opening. Numeric 0/1 cannot stand in.
+        let allowed = (result["ordinaryUsageAllowed"] as? NSNumber).flatMap { try? JSONSerialization.data(withJSONObject: $0, options: .fragmentsAllowed) }
+            .flatMap { try? JSONDecoder().decode(Bool.self, from: $0) }
+        let accountTag = allowed != nil && acct?["type"] as? String == "chatgpt" && sameOwner && samePlan ? tag(snapshotID, salt: salt) : nil
+        #else
+        let accountTag = tag(snapshotID, salt: salt)
+        let allowed = result["ordinaryUsageAllowed"] as? Bool
+        #endif
         return QuotaReading(readAt: readAt, short: short, weekly: weekly,
-                            ordinaryUsageAllowed: result["ordinaryUsageAllowed"] as? Bool,
+                            ordinaryUsageAllowed: allowed,
                             limitReached: reached,
-                            planType: category(snapshot["planType"] as? String ?? acct?["planType"] as? String, allowed: planTypes),
+                            planType: category(snapshotPlan ?? loginPlan, allowed: planTypes),
                             accountType: category(acct?["type"], allowed: accountTypes),
-                            accountTag: tag(result["accountId"] as? String, salt: salt),
+                            accountTag: accountTag,
                             pool: sanitizedPool(pool))
     }
 

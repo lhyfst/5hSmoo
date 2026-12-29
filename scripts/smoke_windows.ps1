@@ -1,7 +1,7 @@
 #requires -Version 7.0
 # Test the actual distribution on Windows x64; run from a checkout, not from inside the ZIP.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Archive, [string]$SignedOutCodex)
+param([Parameter(Mandatory)][string]$Archive, [switch]$Automation, [string]$SignedOutCodex)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 function Check([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
@@ -68,15 +68,15 @@ $envMap = @{
     QWS_FAKE_LOG=$log; QWS_FAKE_MODE='fast'
 }
 $children = [Collections.Generic.List[Diagnostics.Process]]::new()
-function Start-Isolated([string]$Exe, [string[]]$Argv = @(), [switch]$Rpc) {
+function Start-Isolated([string]$Exe, [string[]]$Argv = @(), [switch]$Rpc, [switch]$Pipe, [hashtable]$Context = $envMap) {
     $info = [Diagnostics.ProcessStartInfo]::new($Exe)
     $info.UseShellExecute = $false; $info.WorkingDirectory = $work; $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8; $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $info.Environment.Clear()  # Never inherit runner credentials, SDK/Swift paths, HOME, Codex settings, etc.
-    foreach ($pair in $envMap.GetEnumerator()) { $info.Environment[$pair.Key] = $pair.Value }
+    foreach ($pair in $Context.GetEnumerator()) { $info.Environment[$pair.Key] = $pair.Value }
     foreach ($arg in $Argv) { $info.ArgumentList.Add($arg) }
-    if ($Rpc) { $info.RedirectStandardInput = $true; $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false) }
+    if ($Rpc -or $Pipe) { $info.RedirectStandardInput = $true; $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false) }
     $proc = [Diagnostics.Process]::Start($info); $children.Add($proc)
     if ($Rpc) { return [pscustomobject]@{ Process=$proc; Err=$proc.StandardError.ReadToEndAsync() } }
     [pscustomobject]@{ Process=$proc; Out=$proc.StandardOutput.ReadToEndAsync(); Err=$proc.StandardError.ReadToEndAsync() }
@@ -110,8 +110,11 @@ try {
     $compile = Receive-Run (Start-Isolated $csc @('/nologo', '/noconfig', '/target:exe', '/platform:x64', '/r:System.dll',
         '/r:System.Xml.dll', '/r:System.Runtime.Serialization.dll', '/r:System.ServiceModel.Web.dll', "/out:$fake", $fixture))
     Check ($compile.Code -eq 0 -and [IO.File]::Exists($fake)) "Fixture compilation failed: $($compile.Text)$($compile.ErrorText)"
-    $v = Run-Cli @('version'); Check ($v.version -match '^\d+\.\d+\.\d+-windows-preview\.\d+$') 'Unexpected CLI version.'
-    Check ((Run-Cli @('help')).help.Contains('plan preview')) 'Help missing plan commands.'
+    $v = Run-Cli @('version'); Check ($v.version -cmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') 'Unexpected CLI version.'
+    $helpText = (Run-Cli @('help')).help
+    Check ($helpText.Contains('plan preview')) 'Help missing plan commands.'
+    $hasAutomation = $helpText.Contains('--continue-at')
+    Check (-not $Automation -or $hasAutomation) 'The requested automation acceptance needs an automation-enabled package.'
     $okTrace = "launch`ninitialize`ninitialized`naccount/read`naccount/rateLimits/read`n"
     foreach ($mode in 'fast', 'split', 'weekly-only', 'signed-out', 'other-pool', 'error', 'timeout') {
         $envMap.QWS_FAKE_MODE = $mode
@@ -141,8 +144,15 @@ try {
     $s = Run-Cli @('status') 4; Check-NoReading $s $false
     Check ($s.error.code -eq 'codex.unavailable') 'Missing native Codex did not fail closed.'
     $envMap.QWS_CODEX = $fake; $envMap.QWS_FAKE_MODE = 'fast'
-    foreach ($verb in 'anchor', 'continue', 'automation') {
-        $denied = Run-Cli @($verb) 2; Check ($denied.error.code -eq 'windows.unsupported') "Expected rejection: $verb"
+    $noAnchor = Run-Cli @('anchor') 2; Check ($noAnchor.error.code -eq 'windows.unsupported') 'Direct sends must stay unavailable.'
+    foreach ($verb in 'continue', 'automation') {
+        if ($hasAutomation) {
+            $g = Run-Cli @($verb,'show')
+            Check ($g.revision -eq 0 -and $g.openingEnabled -is [bool] -and -not $g.openingEnabled -and
+                $g.continuationEnabled -is [bool] -and -not $g.continuationEnabled) 'Missing or non-default initial grants.'
+        } else {
+            $denied = Run-Cli @($verb) 2; Check ($denied.error.code -eq 'windows.unsupported') "Expected legacy rejection: $verb"
+        }
     }
     Check ((Calls) -ceq $before) 'Offline, missing or unsupported command contacted provider.'
     Write-Host 'PASS status: both windows, weekly only, other bucket, signed out, split CRLF, fast exit, timeout, missing and offline; four read-only protocol messages.'
@@ -216,14 +226,20 @@ try {
     & $desktopCheck -StartDesktop { Start-Isolated $gui } -FinishDesktop { param($child) Receive-Run $child 12 } -ShowPlan { Run-Cli @('plan','show') } -Trace { Calls } -Config $config -ReadTrace $okTrace
     Check (@(Get-ChildItem -LiteralPath $codexHome -Force).Count -eq 0 -and @(Get-ChildItem -LiteralPath $work -Force).Count -eq 0) 'Unexpected account or working-directory files.'
 
+    if ($Automation) { & (Join-Path $PSScriptRoot 'test_windows_automation.ps1') }
+
     if ($SignedOutCodex) {
         Check ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') 'Official signed-out check is restricted to disposable hosted runners.'
         $upstream = (Get-Item -LiteralPath $SignedOutCodex).FullName
         Check ((Get-FileHash -LiteralPath $upstream).Hash -eq '1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2') 'Unexpected upstream Codex executable.'
         foreach ($key in 'QWS_REQUIRE_FAKE','QWS_FAKE_MODE','QWS_FAKE_LOG') { $envMap.Remove($key) }
         $envMap.QWS_CODEX = $upstream
-        $envMap.CODEX_HOME = [IO.Directory]::CreateDirectory((Join-Path $root 'signed out Codex')).FullName
-        $envMap.QWS_HOME = Join-Path $root 'signed out schedule'
+        $signedProfile = Join-Path $root 'signed out profile'
+        $envMap.HOME = $envMap.USERPROFILE = $signedProfile; $envMap.HOMEPATH = $signedProfile.Substring($drive.Length)
+        $envMap.APPDATA = [IO.Directory]::CreateDirectory((Join-Path $signedProfile 'AppData/Roaming')).FullName
+        $envMap.LOCALAPPDATA = [IO.Directory]::CreateDirectory((Join-Path $signedProfile 'AppData/Local')).FullName
+        $envMap.CODEX_HOME = [IO.Directory]::CreateDirectory((Join-Path $signedProfile '.codex')).FullName
+        $envMap.QWS_HOME = Join-Path $signedProfile 'schedule'
         $envMap.HTTP_PROXY = $envMap.HTTPS_PROXY = $envMap.ALL_PROXY = 'http://127.0.0.1:1'
         $version = Receive-Run (Start-Isolated $upstream @('--version'))
         Check ($version.Code -eq 0 -and $version.Text.Trim() -ceq 'codex-cli 0.180.0') 'Unexpected upstream CLI version.'

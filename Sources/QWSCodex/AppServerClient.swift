@@ -19,12 +19,24 @@ internal enum WindowsPipeReader {
     }
 
     /// Delivers all available bytes before EOF (one final empty Data), including for fast-exiting children.
-    static func start(_ handle: FileHandle, whileOpen: @escaping @Sendable () -> Bool,
+    static func start(_ handle: FileHandle, process: Process? = nil, whileOpen: @escaping @Sendable () -> Bool,
                       ingest: @escaping @Sendable (Data) -> Void) {
         DispatchQueue.global(qos: .utility).async {
             var buffer = [UInt8](repeating: 0, count: 8192)
-            while whileOpen(), let data = next(handle, buffer: &buffer) {
-                if data.isEmpty { Thread.sleep(forTimeInterval: 0.01) } else { ingest(data) }
+            var postExitDeadline: DispatchTime?
+            // Observe the child itself; Foundation's termination notification can lag if a
+            // descendant inherits a handle. Our synchronization-only handle is never used to kill.
+            let child = process.flatMap { OpenProcess(DWORD(SYNCHRONIZE), false, DWORD(bitPattern: $0.processIdentifier)) }
+            defer { if let child { CloseHandle(child) } }
+            while whileOpen() {
+                if postExitDeadline == nil, process?.isRunning == false || child.map({ WaitForSingleObject($0, 0) == WAIT_OBJECT_0 }) == true {
+                    postExitDeadline = .now() + 1
+                }
+                if let end = postExitDeadline, DispatchTime.now() >= end { break }
+                guard let data = next(handle, buffer: &buffer) else { break }
+                if !data.isEmpty { ingest(data) }
+                else if postExitDeadline != nil { break } // Checked *after* observing exit and draining pending bytes.
+                else { Thread.sleep(forTimeInterval: 0.01) }
             }
             ingest(Data())
         }
@@ -106,7 +118,7 @@ public final class AppServerClient: @unchecked Sendable {
         }
         let output = stdoutPipe.fileHandleForReading
         #if os(Windows)
-        WindowsPipeReader.start(output, whileOpen: { [weak self] in self?.isOpen == true },
+        WindowsPipeReader.start(output, process: process, whileOpen: { [weak self] in self?.isOpen == true },
                                 ingest: { [weak self] in self?.ingest($0) })
         #else
         output.readabilityHandler = { [weak self] handle in self?.ingest(handle.availableData) }

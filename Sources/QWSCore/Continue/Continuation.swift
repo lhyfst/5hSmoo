@@ -171,7 +171,7 @@ public struct ExhaustionEvidence: Equatable, Sendable {
     public var accountTag: String
     /// `resetsAt` of the exhausted short window.
     public var windowReset: Date
-    /// First reading that showed it exhausted.
+    /// Timestamp of this individual exhausted reading; weekly evidence can differ even within one short window.
     public var seenAt: Date
     /// The weekly quota still had room then (otherwise it was the weekly limit).
     public var weeklyHadRoom: Bool

@@ -7,6 +7,7 @@ final class FakeGateway: ThreadGateway, @unchecked Sendable {
     var threads: [ThreadCandidate]
     var started: [(String, String)] = []
     var startError: Error?
+    var queued = false
     /// Applied to a thread when it is re-checked just before sending (e.g. the user continued meanwhile).
     var onRecheck: ((inout ThreadCandidate) -> Void)?
 
@@ -22,15 +23,16 @@ final class FakeGateway: ThreadGateway, @unchecked Sendable {
         return t
     }
 
-    func startContinuation(threadId: String, text: String, clientMessageId: String, authorize: () -> Bool) throws -> String {
+    func startContinuation(threadId: String, text: String, clientMessageId: String, account: (tag: String, salt: String), authorize: () -> Bool) throws -> ContinuationReceipt {
         guard authorize() else { throw ContinuationCancelled() }
         if let startError { throw startError }
+        if queued { return .queued }
         started.append((threadId, text))
         if let i = threads.firstIndex(where: { $0.threadId == threadId }) {
             threads[i].lastTurnId = "cont-\(threadId)"
             threads[i].lastTurnStatus = "inProgress"
         }
-        return "cont-\(threadId)"
+        return .started(turnId: "cont-\(threadId)")
     }
 }
 
@@ -72,7 +74,9 @@ final class ContinuationTests: XCTestCase {
 
     func interrupted(_ id: String, at time: Date, error: String = "usageLimitExceeded", status: String = "failed",
                      cwd: String? = nil) -> ThreadCandidate {
-        ThreadCandidate(threadId: id, cwd: cwd, lastTurnId: "turn-\(id)", lastTurnStatus: status, lastTurnError: error, lastTurnEndedAt: time)
+        let workspace = dir.appendingPathComponent(id)
+        if cwd == nil { XCTAssertNoThrow(try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)) }
+        return ThreadCandidate(threadId: id, cwd: cwd ?? workspace.path, lastTurnId: "turn-\(id)", lastTurnStatus: status, lastTurnError: error, lastTurnEndedAt: time)
     }
 
     @discardableResult
@@ -145,7 +149,7 @@ final class ContinuationTests: XCTestCase {
 
     func testLookBackWindowAndNoEvidence() throws {
         try store.update(by: "t") { $0.automation.autoContinueHours = 4 }
-        let g = FakeGateway([interrupted("old", at: at(1, 30, day: 5)), interrupted("recent", at: at(2, 30, day: 5)),
+        let g = FakeGateway([interrupted("old", at: at(1, 30, day: 5)), interrupted("recent", at: at(2, 12, day: 5)),
                              interrupted("noev", at: at(23, 0, day: 4))])
         dispatch(g)
         let run = try XCTUnwrap(store.loadContinuationLedger().lastRun)
@@ -323,16 +327,84 @@ final class ContinuationTests: XCTestCase {
     }
 
     func testSameWorkspaceOnlyLatestStarts() throws {
-        let g = FakeGateway([interrupted("old", at: at(1, 50, day: 5), cwd: "/tmp"), interrupted("new", at: at(2, 0, day: 5), cwd: "/tmp")])
+        let g = FakeGateway([interrupted("old", at: at(1, 50, day: 5), cwd: dir.path), interrupted("new", at: at(2, 0, day: 5), cwd: dir.path)])
         dispatch(g)
         let run = try XCTUnwrap(store.loadContinuationLedger().lastRun)
         XCTAssertEqual(g.started.map(\.0), ["new"])
         XCTAssertEqual(run.skipped.map(\.code), ["continue.workspace_conflict"])
     }
 
-    /// The channel can never do more than resume a thread and start one turn.
+    func testQueueReceiptOccupiesTargetButCannotProveAnyTurnStartedOrCompleted() throws {
+        let g = FakeGateway([interrupted("original", at: at(2, day: 5))]); g.queued = true
+        let attempt = try XCTUnwrap(dispatch(g).attempt)
+        let ledger = try store.loadContinuationLedgerChecked()
+        XCTAssertTrue(attempt.occupiesTarget)
+        XCTAssertEqual(sender.sends, 0)
+        XCTAssertEqual(ledger.lastRun?.started, 0)
+        XCTAssertEqual(ledger.records.first?.status, .unverified)
+        XCTAssertEqual(ledger.records.first?.note, "queued")
+        XCTAssertNil(ledger.records.first?.newTurnId)
+        let another = interrupted("original", at: at(2, day: 5))
+        var ambiguous = another; ambiguous.lastTurnId = "different-id"
+        let reset = at(3, day: 5)
+        let result = ContinuationPlanner.plan(candidates: [ambiguous], recovery: .init(recoveredAt: reset, exhaustedWindowReset: reset, accountTag: "acct"),
+                                              lookBackHours: 24, evidence: [.init(accountTag: "acct", windowReset: reset, seenAt: at(2, day: 5), weeklyHadRoom: true)], ledger: ledger)
+        XCTAssertEqual(result, [.skip(ambiguous, code: "continue.unverified")], "the next id might itself be the queued continuation")
+    }
+
+    func testGenericLimitNeedsNearbyFullReadingInTheSameResetWithoutWeeklyContradiction() throws {
+        let end = at(2, day: 5), reset = at(3, day: 5)
+        let c = interrupted("original", at: end)
+        let recovery = RecoveryEvent(recoveredAt: reset, exhaustedWindowReset: reset, accountTag: "acct")
+        let evidence = ExhaustionEvidence(accountTag: "acct", windowReset: reset, seenAt: end, weeklyHadRoom: true)
+        var old = evidence; old.windowReset = reset.addingTimeInterval(-500)
+        var distant = evidence; distant.seenAt = end.addingTimeInterval(-3600)
+        var wrong = evidence; wrong.accountTag = "other"
+        var weekly = evidence; weekly.weeklyHadRoom = false
+        for sample in [old, distant, wrong] {
+            XCTAssertEqual(ContinuationPlanner.plan(candidates: [c], recovery: recovery, lookBackHours: 24, evidence: [sample], ledger: .init()),
+                           [.skip(c, code: "continue.no_evidence")])
+        }
+        XCTAssertEqual(ContinuationPlanner.plan(candidates: [c], recovery: recovery, lookBackHours: 24, evidence: [evidence, weekly], ledger: .init()),
+                       [.skip(c, code: "continue.weekly_limit")])
+        XCTAssertNotEqual(ThreadParsing.errorCode(["codexErrorInfo": ["usageLimitExceeded": ["kind": "unknown"]]]), "usageLimitExceeded")
+    }
+
+    func testWorkerRevocationAtFinalOriginalTurnCheckBlocksBothPayloads() throws {
+        let g = FakeGateway([interrupted("original", at: at(2, day: 5))])
+        final class Grant: @unchecked Sendable { var active = true }
+        let grant = Grant()
+        var checks = 0
+        g.onRecheck = { _ in checks += 1; if checks == 2 { grant.active = false } }
+        let w = try XCTUnwrap(world)
+        let executor = AnchorExecutor(store: store, reader: FakeReader(world: w), sender: sender, continuationGateway: g,
+                                      now: { w.now }, sleep: { w.advance($0) })
+        _ = executor.run(trigger: .scheduled, authorized: { _ in grant.active })
+        XCTAssertTrue(g.started.isEmpty)
+        XCTAssertEqual(sender.sends, 0)
+        XCTAssertEqual(store.loadContinuationLedger().records.last?.note, "cancelled")
+    }
+
+    func testMissingWorkspaceIsNotResumed() throws {
+        let g = FakeGateway([interrupted("gone", at: at(2, day: 5), cwd: dir.appendingPathComponent("absent").path)])
+        dispatch(g)
+        XCTAssertTrue(g.started.isEmpty)
+        XCTAssertEqual(store.loadContinuationLedger().lastRun?.skipped.map(\.code), ["continue.workspace_missing"])
+    }
+
+    #if os(Windows)
+    func testWindowsWorkspaceRequiresALocalAbsoluteDirectory() {
+        XCTAssertEqual(ThreadParsing.workspace(#"\\?\C:\Codex\测试\"#), #"C:\Codex\测试"#)
+        XCTAssertEqual(ThreadParsing.workspace("C:/Codex/测试"), #"C:\Codex\测试"#)
+        for raw in [#"\\server\share"#, #"\\?\UNC\server\share"#, #"\\.\pipe\test"#, #"C:relative"#, "/tmp", #"C:\work\..\other"#] {
+            XCTAssertNil(ThreadParsing.workspace(raw))
+        }
+    }
+    #endif
+
+    /// The only permitted mutations are resuming a thread and starting one turn.
     func testContinuationChannelAllowList() {
-        XCTAssertEqual(ContinuationClient.allowedMethods, ["initialize", "thread/list", "thread/turns/list", "thread/resume", "turn/start"])
+        XCTAssertEqual(ContinuationClient.allowedMethods, ["initialize", "account/read", "account/rateLimits/read", "thread/list", "thread/turns/list", "thread/resume", "turn/start"])
         for m in ["thread/start", "account/rateLimitResetCredit/consume", "config/value/write", "turn/steer", "thread/inject_items",
                   "command/exec", "fs/writeFile", "account/logout"] {
             XCTAssertFalse(ContinuationClient.allowedMethods.contains(m), m)
@@ -341,65 +413,67 @@ final class ContinuationTests: XCTestCase {
     }
 }
 
-/// The live channel against the bundled fake runtime (real JSON-RPC, no network): list, re-check, resume + start.
+#if !os(Windows)
+/// The bundled Python fixture is a Unix executable. Packaged Windows exercises the same paths with a native EXE.
 final class LiveGatewayFakeRuntimeTests: XCTestCase {
-    func testLiveGatewayAgainstFakeRuntime() throws {
+    let id = UUID().uuidString
+    let salt = "fixture-install"
+    func testLiveGatewayAgainstFakeRuntime() throws { try check(activeWriter: false) }
+    func testThreadOwnedByDesktopGoesThroughQueue() throws { try check(activeWriter: true) }
+
+    private func check(activeWriter: Bool) throws {
         let fake = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("tools/fake-codex/codex").path
-        guard FileManager.default.isExecutableFile(atPath: fake) else { throw XCTSkip("fake runtime not found") }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoo-fakegw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let statePath = dir.appendingPathComponent("state.json").path
-        let logPath = dir.appendingPathComponent("log.txt").path
-        let state: [String: Any] = ["threads": [["id": "t1", "status": "failed", "error": "usageLimitExceeded", "endedAgo": 600],
-                                                ["id": "t2", "status": "completed", "endedAgo": 900]]]
-        try JSONSerialization.data(withJSONObject: state).write(to: URL(fileURLWithPath: statePath))
-        setenv("QWS_FAKE_STATE", statePath, 1)
-        setenv("QWS_FAKE_LOG", logPath, 1)
-        defer { unsetenv("QWS_FAKE_STATE"); unsetenv("QWS_FAKE_LOG") }
-
-        let gw = LiveThreadGateway(runtime: CodexRuntime(path: fake, source: .environment), clientVersion: "t", maxTurnSeconds: 5)
+        let stateFile = dir.appendingPathComponent("state.json"), logFile = dir.appendingPathComponent("log.txt")
+        let state: [String: Any] = ["threads": [["id": id, "status": "failed", "error": "usageLimitExceeded", "endedAgo": 600, "activeWriter": activeWriter]]]
+        try JSONSerialization.data(withJSONObject: state).write(to: stateFile)
+        var env = ProcessInfo.processInfo.environment
+        env["QWS_FAKE_STATE"] = stateFile.path; env["QWS_FAKE_LOG"] = logFile.path
+        let gw = LiveThreadGateway(runtime: CodexRuntime(path: fake, source: .environment), clientVersion: "t", maxTurnSeconds: 5, environment: env)
         let listed = try gw.listCandidates(since: Date().addingTimeInterval(-86_400), maxThreads: 50)
-        let t1 = try XCTUnwrap(listed.threads.first { $0.threadId == "t1" })
-        XCTAssertEqual(t1.lastTurnError, "usageLimitExceeded")
-        XCTAssertEqual(t1.lastTurnStatus, "failed")
-        XCTAssertEqual(try gw.lastTurn(threadId: "t1")?.lastTurnId, "turn-t1")
-        XCTAssertThrowsError(try gw.startContinuation(threadId: "t1", text: "continue", clientMessageId: "x", authorize: { false })) {
-            XCTAssertTrue($0 is ContinuationCancelled)
+        let t = try XCTUnwrap(listed.threads.first)
+        XCTAssertEqual(t.lastTurnError, "usageLimitExceeded")
+        XCTAssertEqual(t.lastTurnStatus, "failed")
+        XCTAssertFalse(t.nonInteractive)
+        let tag = try XCTUnwrap(CodexParsing.tag("fake-account", salt: salt))
+        func start(_ account: String, _ authorize: Bool) throws -> ContinuationReceipt {
+            try gw.startContinuation(threadId: id, text: "continue", clientMessageId: "x", account: (account, salt), authorize: { authorize })
         }
-        XCTAssertEqual(try gw.lastTurn(threadId: "t1")?.lastTurnId, "turn-t1", "revocation before turn/start leaves the conversation alone")
-        let newTurn = try gw.startContinuation(threadId: "t1", text: "continue", clientMessageId: "x", authorize: { true })
-        XCTAssertEqual(newTurn, "cont-t1")
-        XCTAssertTrue((try String(contentsOfFile: logPath, encoding: .utf8)).contains("turn/start t1"))
-        XCTAssertEqual(try gw.lastTurn(threadId: "t1")?.lastTurnId, "cont-t1", "the thread now ends with the continuation")
+        for (identity, grant) in [(tag, false), ("other-account", true)] {
+            XCTAssertThrowsError(try start(identity, grant)) { XCTAssertTrue($0 is ContinuationCancelled) }
+            XCTAssertEqual(try gw.lastTurn(threadId: id)?.lastTurnId, "turn-\(id)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: logFile.path))
+        }
+        XCTAssertEqual(try start(tag, true), activeWriter ? .queued : .started(turnId: "cont-\(id)"))
+        XCTAssertEqual(try gw.lastTurn(threadId: id)?.lastTurnId, "cont-\(id)", "even a changed last id cannot turn a queue receipt into a start acknowledgement")
+        let log = try String(contentsOf: logFile, encoding: .utf8)
+        XCTAssertEqual(log.contains("turn/start"), !activeWriter)
+        XCTAssertEqual(log.contains("queue"), activeWriter)
     }
 
-    /// Real case 12-27: the desktop app has the thread loaded, so `thread/resume` is refused ("active writer").
-    /// The message then goes through `codex queue`, which the owner submits.
-    func testThreadOwnedByDesktopGoesThroughQueue() throws {
-        let fake = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("tools/fake-codex/codex").path
-        guard FileManager.default.isExecutableFile(atPath: fake) else { throw XCTSkip("fake runtime not found") }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoo-fakeq-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let statePath = dir.appendingPathComponent("state.json").path
-        let logPath = dir.appendingPathComponent("log.txt").path
-        let state: [String: Any] = ["threads": [["id": "t1", "status": "failed", "error": "usageLimitExceeded", "endedAgo": 600,
-                                                 "activeWriter": true]]]
-        try JSONSerialization.data(withJSONObject: state).write(to: URL(fileURLWithPath: statePath))
-        setenv("QWS_FAKE_STATE", statePath, 1)
-        setenv("QWS_FAKE_LOG", logPath, 1)
-        defer { unsetenv("QWS_FAKE_STATE"); unsetenv("QWS_FAKE_LOG") }
-
-        let gw = LiveThreadGateway(runtime: CodexRuntime(path: fake, source: .environment), clientVersion: "t", maxTurnSeconds: 5,
-                                   queueLookups: 2, queueLookupInterval: 0.1)
-        XCTAssertThrowsError(try gw.startContinuation(threadId: "t1", text: "continue", clientMessageId: "x", authorize: { false })) {
-            XCTAssertTrue($0 is ContinuationCancelled)
-        }
-        XCTAssertEqual(try gw.lastTurn(threadId: "t1")?.lastTurnId, "turn-t1", "a revoked grant cannot enqueue a message")
-        XCTAssertEqual(try gw.startContinuation(threadId: "t1", text: "continue", clientMessageId: "x", authorize: { true }), "cont-t1")
-        let log = try String(contentsOfFile: logPath, encoding: .utf8)
-        XCTAssertTrue(log.contains("queue t1"))
-        XCTAssertFalse(log.contains("turn/start"), "nothing is started from our own server")
+    func testFragmentedReplyFastExitAndApprovalDenialAreNotTaskCompletion() throws {
+        let code = #"""
+        import json, sys
+        def emit(obj):
+            data = json.dumps(obj).encode() + b'\n'
+            for i in range(0, len(data), 500):
+                sys.stdout.buffer.write(data[i:i+500]); sys.stdout.buffer.flush()
+        request = json.loads(sys.stdin.readline())
+        emit({'id': 99, 'method': 'item/commandExecution/requestApproval', 'params': {}})
+        denied = json.loads(sys.stdin.readline())
+        emit({'id': request['id'], 'result': {'denied': denied['id'] == 99 and 'error' in denied and 'result' not in denied, 'padding': 'p' * 16000}})
+        emit({'method': 'turn/completed', 'params': {'threadId': 'other', 'turn': {'id': 'same'}}})
+        """#
+        let client = try ContinuationClient(executable: URL(fileURLWithPath: "/usr/bin/python3"), arguments: ["-c", code])
+        defer { client.close() }
+        let result = try client.request("initialize", timeout: 3)
+        XCTAssertEqual(result["denied"] as? Bool, true)
+        XCTAssertEqual((result["padding"] as? String)?.count, 16000)
+        XCTAssertFalse(client.waitForTurnCompleted(threadId: "original", turnId: "same", timeout: 2), "EOF and an unrelated completion are not completion of this turn")
+        XCTAssertTrue(client.waitForTurnCompleted(threadId: "other", turnId: "same", timeout: 1))
+        client.close(); client.close()
     }
 }
+#endif

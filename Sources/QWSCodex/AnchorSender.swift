@@ -134,7 +134,7 @@ public struct CodexExecSender: AnchorSender {
     /// Looks for failure events and limit wording; never returns or stores the text itself.
     static func classify(stdout: String, stderr: String) -> (usageLimitHint: Bool, turnFailed: Bool) {
         var failed = false
-        for line in stdout.split(separator: "\n") {
+        for line in stdout.split(whereSeparator: \.isNewline) { // CRLF is a single Swift Character.
             guard let data = line.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let type = obj["type"] as? String else { continue }
@@ -238,5 +238,6 @@ enum BoundedProcess {
         let o = String(decoding: outData, as: UTF8.self), e = String(decoding: errData, as: UTF8.self)
         lock.unlock()
         return Output(status: process.isRunning ? -1 : process.terminationStatus, stdout: o, stderr: e, timedOut: timedOut)
+        #endif
     }
 }
