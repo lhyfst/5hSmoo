@@ -31,7 +31,7 @@ public final class ExclusiveFileLock: @unchecked Sendable {
         let handle: HANDLE? = try url.withUnsafeFileSystemRepresentation { path in
             guard let path else { throw StoreError.io("无法解析锁文件路径") }
             return String(cString: path).withCString(encodedAs: UTF16.self) {
-                CreateFileW($0, DWORD(GENERIC_READ | GENERIC_WRITE), DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
+                CreateFileW($0, DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE), DWORD(FILE_SHARE_READ) | DWORD(FILE_SHARE_WRITE),
                             nil, DWORD(OPEN_ALWAYS), DWORD(FILE_ATTRIBUTE_NORMAL), nil)
             }
         }
