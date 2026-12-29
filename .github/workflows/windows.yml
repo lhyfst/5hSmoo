@@ -75,9 +75,9 @@ jobs:
           retention-days: 30
 
   portable:
-    name: Run the downloaded ZIP on a fresh Windows machine
+    name: Run the downloaded ZIP on a fresh Windows Server 2022 machine
     needs: build
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,9 +87,12 @@ jobs:
         with:
           name: 5hSmoo-Windows-x64
           path: ${{ runner.temp }}/downloaded
-      - name: Run without provisioning the build toolchain
+      - name: Run without the build toolchain; check official Codex only with a separate signed-out profile
         shell: pwsh
-        run: ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'downloaded/5hSmoo-Windows-x64.zip') -Automation
+        run: |
+          $upstream = Join-Path $env:RUNNER_TEMP 'codex.exe'
+          Invoke-WebRequest -Uri 'https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-pc-windows-msvc.exe' -OutFile $upstream
+          ./scripts/smoke_windows.ps1 -Archive (Join-Path $env:RUNNER_TEMP 'downloaded/5hSmoo-Windows-x64.zip') -Automation -SignedOutCodex $upstream
 
   retest-delivered:
     name: Retest the exact previously delivered ZIP on Windows Server 2022

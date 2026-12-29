@@ -243,6 +243,10 @@ try {
         $envMap.HTTP_PROXY = $envMap.HTTPS_PROXY = $envMap.ALL_PROXY = 'http://127.0.0.1:1'
         $version = Receive-Run (Start-Isolated $upstream @('--version'))
         Check ($version.Code -eq 0 -and $version.Text.Trim() -ceq 'codex-cli 0.180.0') 'Unexpected upstream CLI version.'
+        $execHelp = Receive-Run (Start-Isolated $upstream @('exec','--help'))
+        $queueHelp = Receive-Run (Start-Isolated $upstream @('queue','--help'))
+        Check ($execHelp.Code -eq 0 -and $execHelp.Text.Contains('--ephemeral') -and $execHelp.Text.Contains('--sandbox')) 'Official CLI lacks the expected opening command options.'
+        Check ($queueHelp.Code -eq 0 -and $queueHelp.Text.Contains('--thread') -and $queueHelp.Text.Contains('--message')) 'Official CLI lacks the expected active-writer queue options.'
         $login = Receive-Run (Start-Isolated $upstream @('login','status'))
         Check ($login.Code -eq 1 -and ($login.Text + $login.ErrorText).Contains('Not logged in')) 'Refusing to probe an unverified signed-out state.'
         $rpc = (Start-Isolated $upstream @('app-server') -Rpc).Process

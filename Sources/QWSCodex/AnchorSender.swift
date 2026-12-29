@@ -164,7 +164,14 @@ enum BoundedProcess {
         process.arguments = arguments
         if let environment { process.environment = environment }
         if let currentDirectory { process.currentDirectoryURL = URL(fileURLWithPath: currentDirectory) }
+        #if os(Windows)
+        // FileHandle.nullDevice can be a write-only NUL handle on Windows. Provide actual readable EOF to noninteractive children.
+        let input = Pipe()
+        try input.fileHandleForWriting.close()
+        process.standardInput = input
+        #else
         process.standardInput = FileHandle.nullDevice
+        #endif
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
         process.standardError = err
