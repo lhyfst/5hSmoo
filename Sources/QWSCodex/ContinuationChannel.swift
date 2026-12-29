@@ -43,6 +43,10 @@ public final class LiveThreadGateway: ThreadGateway, @unchecked Sendable {
         return c
     }
 
+    private static let keptSessions = DispatchGroup()
+    /// Keep the Windows worker (and therefore its process tree) owned until every directly started app-server closes.
+    public static func finishOwnedSessions() { keptSessions.wait() }
+
     private static let sources = ["cli", "vscode", "appServer"]
     // Do not set cwd here: on Windows the tray's launch directory isn't the thread's workspace.
     private var threadFilter: [String: Any] {
@@ -134,7 +138,9 @@ public final class LiveThreadGateway: ThreadGateway, @unchecked Sendable {
                 throw AppServerError.malformed("turn/start")
             }
             let limit = maxTurnSeconds
+            Self.keptSessions.enter()
             DispatchQueue.global(qos: .utility).async {
+                defer { Self.keptSessions.leave() }
                 _ = c.waitForTurnCompleted(threadId: threadId, turnId: turnId, timeout: limit)
                 c.close()
             }

@@ -52,7 +52,7 @@ struct ContinuationRunner {
             // Re-evaluate the same target as well: a stricter strategy can run out of time before the
             // three-minute confirmation grace does. Exclude only this run's own reservation.
             let context = StrategyContext(now: time, plan: current.plan, weeklyUsedPercent: weekly.usedPercent,
-                                          handledTargets: previouslyHandled)
+                                          handledTargets: previouslyHandled, requiredTarget: opening.addingTimeInterval(TimeInterval(RefreshProfile.windowMinutes * 60)))
             guard let s = current.strategy, let strategy = try? StrategyRegistry.make(s.id, s.parameters),
                   case .anchorNow(let decision) = strategy.decide(context),
                   Self.markedOpening(config: current, decision: decision) == opening else { return false }

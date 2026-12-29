@@ -2,7 +2,7 @@
 
 A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference](CLI.md) · [MIT](LICENSE)
 
-Codex on ChatGPT Plus has a **five-hour quota window**. On macOS, 5hSmoo opens it early so the reset can fall midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
+Codex on ChatGPT Plus has a **five-hour quota window**. On macOS and Windows, 5hSmoo can open it early so the reset falls midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
 
 ## How it works
 
@@ -39,11 +39,12 @@ Keep my schedule and automatic sending settings unchanged. Tell me the install p
 
 ### Windows x64 (preview)
 
-The Windows preview can show your Codex quota and save a local schedule. Automatic opening and task resumption are currently available only on macOS.
+Automatic opening and continuation are both off by default. Planning and viewing quota do not turn them on.
 
 1. Sign in to GitHub and open [Windows preview builds](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=is%3Asuccess). Choose a successful run and download **`5hSmoo-Windows-x64`** under **Artifacts**. The preview is unsigned.
 2. Extract the download. In PowerShell, run `Get-FileHash .\5hSmoo-Windows-x64.zip` and compare the result with the included `.sha256` file. Extract the inner ZIP and keep both executables and the DLLs together. Double-click **`5hSmoo.exe`** to open the desktop app (currently in Chinese); `smoo.exe` is the [command-line interface](CLI.md#windows-x64).
-3. Enter your work hours and planned opening times, preview the schedule, then save it. This works offline. To see your current quota, sign in to the native Codex CLI and refresh the quota in 5hSmoo.
+3. Enter your work hours and opening times, preview the schedule, then save it. To open windows automatically, sign in to the native Codex CLI with your personal Plus account and enable automatic opening. Keep 5hSmoo running in the tray and the PC awake. Missed openings are skipped.
+4. For an opening that should also resume an interrupted task, mark that time in the schedule and separately enable continuation. For example, mark only **20:00**. If 5hSmoo observed the five-hour quota run out and recover, it can resume an eligible conversation instead of sending the small opening request.
 
 To uninstall, quit the app and delete the extracted folder. Your saved schedule stays in `%LOCALAPPDATA%\5hSmoo`.
 
@@ -84,7 +85,6 @@ Don’t enable automatic sending or add continuation marks for me.
 
 ## TODO
 
-- [ ] Windows: open quota windows on schedule and resume interrupted tasks at openings the user marks for continuation.
 - [ ] Add Linux support.
 - [ ] Support five-hour sessions on [Claude Pro / Max (Claude Code)](https://support.claude.com/en/articles/11647753) and eligible models on [MiniMax M Plan Go / Explore / Build](https://platform.minimax.io/docs/m-plan/usage-rules).
 - [ ] Track rolling five-hour usage on [GLM Coding Plan Lite / Pro / Max](https://docs.z.ai/devpack/overview) and [Kimi Code (Kimi Plus and above)](https://www.kimi.com/code/docs/en/kimi-code/membership.html).

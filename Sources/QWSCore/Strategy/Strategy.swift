@@ -50,7 +50,7 @@ public struct StrategyContext: Sendable {
     public let handledTargets: [Date]
 
     public init(now: Date, plan: Plan, calendar: Calendar? = nil, windowMinutes: Int = 300, weeklyUsedPercent: Double? = nil,
-                handledTargets: [Date] = []) {
+                handledTargets: [Date] = [], requiredTarget: Date? = nil) {
         let cal = calendar ?? plan.calendar()
         self.now = now
         self.calendar = cal
@@ -58,7 +58,8 @@ public struct StrategyContext: Sendable {
         let from = now.addingTimeInterval(-86_400)
         let to = now.addingTimeInterval(2 * 86_400)
         self.blocks = plan.blocks(from: from, to: to, calendar: cal)
-        self.targets = plan.targets(from: from, to: to, calendar: cal)
+        let targets = plan.targets(from: from, to: to, calendar: cal)
+        self.targets = requiredTarget.map { due in targets.filter { $0.time == due && $0.explicit } } ?? targets
         self.weeklyUsedPercent = weeklyUsedPercent
         self.handledTargets = handledTargets
     }

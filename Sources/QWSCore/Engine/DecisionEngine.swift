@@ -50,6 +50,8 @@ public struct EngineInput: Sendable {
     public var safety: SafetyPolicy
     /// Targets already acted on (from the anchor ledger).
     public var handledTargets: [Date]
+    /// A host that observed a specific clock boundary must not serve an earlier, flexible target in its place.
+    public var requiredTarget: Date? = nil
     /// Evidence checks from `QuotaEvidence` that did not pass (e.g. weekly period abnormal, account not allowed).
     /// Any failing check blocks background sending. Empty for callers that do not supply a reading.
     public var evidenceFailures: [String]
@@ -244,7 +246,7 @@ public enum DecisionEngine {
             return .wait(until: nil, plannedAnchor: nil, Reason("engine.observe_only", tr("尚未选择策略：只观察，不发请求", "No strategy selected: observe only, nothing is sent")))
         }
         let ctx = StrategyContext(now: input.now, plan: input.plan, calendar: cal, windowMinutes: window.windowMinutes,
-                                  weeklyUsedPercent: input.weeklyUsedPercent, handledTargets: input.handledTargets)
+                                  weeklyUsedPercent: input.weeklyUsedPercent, handledTargets: input.handledTargets, requiredTarget: input.requiredTarget)
         switch strategy.decide(ctx) {
         case .anchorNow(let reason):
             guard window.confirmed else {

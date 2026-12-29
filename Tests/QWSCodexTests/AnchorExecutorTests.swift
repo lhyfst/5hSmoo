@@ -160,6 +160,15 @@ final class AnchorExecutorTests: XCTestCase {
         XCTAssertEqual(sender.sends, 0)
     }
 
+    func testSecondCloseOpeningIsNotShadowedByAnEarlierMissedOne() throws {
+        try enableAutomation(profile: RefreshProfile(name: "QA", refreshTimes: [LocalTime(10), LocalTime(10, 1)]))
+        world.now = at(5, 1)
+        let r = executor().run(trigger: .scheduled, expectedTarget: at(10, 1))
+        XCTAssertEqual(r.attempt?.targetAt, at(10, 1))
+        XCTAssertEqual(r.attempt?.status, .confirmed)
+        XCTAssertEqual(sender.sends, 1)
+    }
+
     // MARK: Review 12-26 P0 regressions
 
     /// P0: pausing, switching automation off or changing the plan during the ~25 s of pre-send reads must cancel.

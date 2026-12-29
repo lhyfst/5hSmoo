@@ -43,7 +43,8 @@ internal static class SchedulerWorker
             if (!child.HasExited && !child.WaitForExit(3000)) {
                 try { child.Kill(entireProcessTree: true); }
                 catch (InvalidOperationException) when (child.HasExited) { }
-                child.WaitForExit();
+                // Termination is already requested for the entire tree; never hang the exiting UI on OS cleanup.
+                child.WaitForExit(1500);
             }
         }
     }

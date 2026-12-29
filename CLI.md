@@ -4,7 +4,7 @@
 
 ## Windows x64
 
-Open PowerShell in the extracted folder containing **both** executables and their DLLs. `5hSmoo.exe` is the desktop app; `smoo.exe` is the CLI. No `PATH` change is needed. The preview never opens windows or resumes tasks. 在完整解压的程序目录打开 PowerShell，无需安装开发工具。以下命令都不会开窗或续跑。
+Open PowerShell in the extracted folder containing **both** executables and their DLLs. `5hSmoo.exe` is the desktop app; `smoo.exe` is the CLI. No `PATH` change is needed. Planning is offline; automatic opening and continuation each require explicit consent on this installation. 在完整解压的程序目录打开 PowerShell。下面四个示例只查看或预览，不授权、不发送。
 
 ```powershell
 .\smoo.exe help
@@ -20,6 +20,11 @@ Open PowerShell in the extracted folder containing **both** executables and thei
 | `plan show`, `plan recommend [--blocks LIST]` | Show the current plan, or suggest openings from work hours without saving. 查看现有方案，或按工作时段推荐，不写入。 |
 | `plan preview`, `plan apply` | Preview accepts `--blocks LIST`, `--open LIST`, `--name NAME` (`none` clears a list). To save, repeat the reviewed arguments with `apply --expect-revision N`, using the preview’s `revision`; on exit `3`, preview again. 预览后如需保存，用同一组参数和预览的修订号执行 `apply`；冲突时重新预览。 |
 | `profile list`, `profile use ID_OR_NAME [--expect-revision N]` | List plans and templates; `use` saves the selection. 列出或切换方案；`standard-day` 是可选模板。 |
+| `plan preview` / `apply` with `--continue-at LIST` | Mark a subset of `--open` (e.g. `20:00`); `none` clears the marks. 续跑只能标在已有开窗上，单独标记不授权发送。 |
+| `automation show\|on\|off [--expect-revision N]` | `on` authorizes this installation to make scheduled requests using the eligible signed-in personal Plus account. `off` stops new openings **and** continuations. 显式开启才会发送；关闭后不会再触发。 |
+| `continue show\|on\|off [--expect-revision N]` | Separately authorize resuming eligible interrupted conversations at marked openings. Both grants are required. 续跑另行授权；只在标记的开窗时刻执行，不会在检测到额度恢复时立即发送。 |
+
+Leave `5hSmoo.exe` running in the tray and the PC awake before the opening; missed times are skipped. `smoo.exe scheduler run` is the tray's child process, not a manual send command. 保持托盘运行、电脑醒着；退出应用不会留下后台调度。
 
 The GUI and CLI share `%LOCALAPPDATA%\5hSmoo` (`QWS_HOME` can override it with a private absolute local directory). 图形界面与 CLI 共用此计划目录。**The rest of this guide is for macOS only. 下文仅适用于 macOS。**
 

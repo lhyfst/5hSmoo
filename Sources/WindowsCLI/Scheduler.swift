@@ -14,14 +14,17 @@ private func hostConnected() -> Bool {
 
 private final class WorkerAction: @unchecked Sendable {
     private let lock = NSLock()
+    private let inFlight = DispatchGroup()
+    func finish() { inFlight.wait() }
     private var busy = false
     func submit(_ body: @escaping @Sendable () -> Void) {
         lock.lock()
         guard !busy else { lock.unlock(); return }
         busy = true
+        inFlight.enter()
         lock.unlock()
         DispatchQueue.global(qos: .utility).async {
-            defer { self.lock.lock(); self.busy = false; self.lock.unlock() }
+            defer { self.lock.lock(); self.busy = false; self.lock.unlock(); self.inFlight.leave() }
             body()
         }
     }
@@ -81,6 +84,8 @@ func runWindowsScheduler(_ arguments: [String]) throws -> Reply {
         } else { clock = OpeningClock(); lease = nil }
         Thread.sleep(forTimeInterval: 1)
     }
+    action.finish(); observation.finish()
+    LiveThreadGateway.finishOwnedSessions()
     lease?.release()
     return Reply(["running": false], tr("调度器已停止。", "Scheduler stopped."))
     #else

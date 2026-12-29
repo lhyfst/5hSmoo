@@ -75,6 +75,7 @@ function Close-DesktopAndWorker($desktop,$owned) {
 }
 
 $worlds=@{}; foreach ($mode in 'desktop','race','turn','queue','refuse','late','revoked') { $worlds[$mode]=New-World $mode }
+try {
 $c=$worlds.desktop; $desktop=Start-Isolated $gui -Context $c; $owned=Desktop-Worker $desktop
 $g=Invoke-Local $c @('automation','show'); $cont=Invoke-Local $c @('continue','show')
 Check (-not $g.openingEnabled -and -not $cont.continuationEnabled -and $g.revision -eq 0) 'Fresh desktop was authorized.'
@@ -166,3 +167,17 @@ foreach ($mode in $worlds.Keys) {
     Check ([IO.Directory]::GetFileSystemEntries($c.CODEX_HOME).Count -eq 0) 'The fixture or app wrote Codex account data.'
 }
 Write-Host 'PASS extracted Windows automation: pristine desktop and hosted worker lifecycle, real minute, >=25s quota confirmations and read-back, fixed exec, original-thread turn, unverified active-writer queue, refusal without fallback, competing workers, revoke and no catch-up.'
+} catch {
+    # Output only synthetic operation names and machine reason codes, never request contents or state.
+    foreach ($entry in $worlds.GetEnumerator()) {
+        $c=$entry.Value; $ops=@(Traces $c | Sort-Object ms | Select-Object -ExpandProperty op -Last 20)
+        $events=Join-Path $c.QWS_HOME 'events.jsonl'; $codes=@()
+        if ([IO.File]::Exists($events)) {
+            foreach ($line in (Get-Content -LiteralPath $events -Tail 10)) {
+                if ($line -cmatch '"code"\s*:\s*"([a-zA-Z0-9_.-]+)"') { $codes+=$Matches[1] }
+            }
+        }
+        Write-Host "$($entry.Key): fixture=[$($ops -join ',')] events=[$($codes -join ',')]"
+    }
+    throw
+}

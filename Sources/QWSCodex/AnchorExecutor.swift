@@ -284,11 +284,12 @@ public final class AnchorExecutor: @unchecked Sendable {
         var target: Date?
         if trigger == .scheduled {
             let strategy = try? config.strategy.map { try StrategyRegistry.make($0.id, $0.parameters) }
-            let action = DecisionEngine.evaluate(EngineInput(now: now(), plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: now()),
-                                                             window: view, weeklyUsedPercent: latest.reading.weekly?.usedPercent,
-                                                             ordinaryUsageAllowed: latest.reading.ordinaryUsageAllowed, safety: config.safety,
-                                                             handledTargets: ledger.handledTargets(for: currentTag),
-                                                             justWoke: store.loadState().justWoke(at: now())))
+            var input = EngineInput(now: now(), plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: now()),
+                                    window: view, weeklyUsedPercent: latest.reading.weekly?.usedPercent,
+                                    ordinaryUsageAllowed: latest.reading.ordinaryUsageAllowed, safety: config.safety,
+                                    handledTargets: ledger.handledTargets(for: currentTag), justWoke: store.loadState().justWoke(at: now()))
+            input.requiredTarget = expectedTarget
+            let action = DecisionEngine.evaluate(input)
             preflight.decision = action.reason
             target = action.reason.target
             if case .anchorNow = action { check("strategy", true, action.reason.message) } else { check("strategy", false, action.reason.message) }
@@ -296,12 +297,12 @@ public final class AnchorExecutor: @unchecked Sendable {
             preflight.decision = Reason("manual", tr("手动开窗", "Manual opening"))
         }
 
-        if let failure = preflight.firstFailure {
+        if let failure = preflight.firstFailure, failure.id != "strategy" || expectedTarget == nil {
             if failure.id == "ledger", let block = preflight.decision { return .skipped(block, preflight) }
             let hint = ["window_idle", "user_opened"].contains(failure.id) ? idleHint.map { "。" + $0 } ?? "" : ""
             return .skipped(Reason("preflight.\(failure.id)", failure.message + hint), preflight)
         }
-        if let expectedTarget, target != expectedTarget || preflight.decision?.code != "targets.anchor_on_time" {
+        if let expectedTarget, !preflight.passed || target != expectedTarget || preflight.decision?.code != "targets.anchor_on_time" {
             return .skipped(Reason("executor.slot_changed", tr("已错过原定开窗，不补发", "The original opening was missed; not sending")), preflight)
         }
         guard authorized(false) else { return .skipped(revoked, preflight) }
