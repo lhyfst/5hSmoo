@@ -4,8 +4,6 @@ A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference
 
 Codex on ChatGPT Plus has a **five-hour quota window**. On macOS and Windows, 5hSmoo can open it early so the reset falls midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
 
-**Your computer must be awake and online to open a quota window** (the screen can be off, but the computer can’t be asleep).
-
 ## How it works
 
 You choose when to open a window. If no window is active at that time, 5hSmoo sends a small request to Codex. [That first counted request](https://help.openai.com/en/articles/20001516) starts the five-hour clock.
@@ -47,7 +45,7 @@ Automatic opening and continuation are both off by default. Planning and viewing
 
 1. Download the **Windows x64 portable ZIP** and `SHA256SUMS.txt` from the [latest release](https://github.com/lhyfst/5hSmoo/releases/latest). The Windows preview is unsigned.
 2. Check the ZIP with `Get-FileHash` in PowerShell and compare it with the matching entry in `SHA256SUMS.txt`. Extract it once, keep both executables and the DLLs together, and double-click **`5hSmoo.exe`**. The desktop app is in Chinese; `smoo.exe` is the [command-line interface](doc/CLI.md#windows-x64).
-3. Enter your work hours and opening times, preview the schedule, then save it. To open windows automatically, sign in to the native Codex CLI with your personal Plus account and enable automatic opening. Keep 5hSmoo running in the tray and the PC awake. Missed openings are skipped.
+3. Enter your work hours and opening times, preview the schedule, then save it. To open windows automatically, sign in to the native Codex CLI with your personal Plus account and enable automatic opening. Leave 5hSmoo running in the tray. Your PC needs to be awake and online at opening time. Missed openings are skipped.
 4. For an opening that should also resume an interrupted task, mark that time in the schedule and separately enable continuation. For example, mark only **20:00**. If 5hSmoo observed the five-hour quota run out and recover, it can resume an eligible conversation instead of sending the small opening request.
 
 To uninstall, quit the app and delete the extracted folder. Your saved schedule stays in `%LOCALAPPDATA%\5hSmoo`.
@@ -58,7 +56,9 @@ Open **5hSmoo → Settings → Plan**.
 
 1. **Mark your work hours.** Drag across the **Work** row to mark when you use Codex most.
 2. **Choose when you want fresh quota.** Pick a time inside each work period, not after it ends.
-3. **Count back five hours.** Click the **Openings** row to add that earlier time, or drag a label to move it. Click 5hSmoo in the menu bar and turn on **Enable** to run your plan. Leave the app running and your Mac awake at opening time.
+3. **Count back five hours.** Click the **Openings** row to add that earlier time, or drag a label to move it. Click 5hSmoo in the menu bar, turn on **Enable**, and leave the app running.
+
+Your Mac needs to be awake and online at opening time, but the screen can be off. For overnight use, you can turn on **Prevent idle sleep on AC power** in Overview → Settings.
 
 <table align="center">
   <thead>
