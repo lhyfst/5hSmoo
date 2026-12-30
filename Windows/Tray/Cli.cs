@@ -104,7 +104,8 @@ internal sealed record PowerSetting([property: JsonRequired] int Revision, [prop
     [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled);
 internal sealed record Plan([property: JsonRequired] int Revision, [property: JsonRequired] string? ActiveProfileID, Profile[] Profiles, Window[] Windows,
     [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled, [property: JsonRequired] bool KeepAwakeOnAC);
-internal sealed record Change([property: JsonRequired] int Revision, [property: JsonRequired] bool Applied, Profile Profile, Window[] Windows);
+internal sealed record PlanNote(string Code, string Message);
+internal sealed record Change([property: JsonRequired] int Revision, [property: JsonRequired] bool Applied, Profile Profile, Window[] Windows, PlanNote[]? Notes = null);
 
 internal sealed record Draft(string Blocks, string Openings, string ContinueAt)
 {

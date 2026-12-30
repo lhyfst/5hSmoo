@@ -190,6 +190,7 @@ if ($hasScheduleParity) {
 }
 $phase = 'preview without write'
 Press '预览草稿'; Wait-Captions (@("已预览修订 $revision 的草稿，尚未保存") + $pairs)
+if ($hasScheduleParity) { Wait-Captions @('相隔不到五小时') } # 02:00 and 05:00: informative, never a save blocker
 Assert-State $afterRefresh $initialHash
 
 $phase = 'decline save'

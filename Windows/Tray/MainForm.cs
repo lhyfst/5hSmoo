@@ -365,6 +365,8 @@ internal sealed class MainForm : Form
         // Always save the exact argument snapshot whose effects were just reviewed.
         reviewed = (draft, p.Revision); timeline.SetWindows(p.Windows); windows.Text = DisplayWindows(p.Windows, p.Profile.ContinueAt);
         planNote.Text = $"已预览修订 {p.Revision} 的草稿，尚未保存。";
+        if (p.Notes?.Any(n => n.Code == "spacing.tight") == true)
+            planNote.Text += " 有开窗相隔不到五小时；如果前一窗仍有效，后一窗会跳过。";
     });
     internal Task SavePlan() => WithPlan(async () => {
         if (reviewed is not { } snapshot || revision != snapshot.revision) return;

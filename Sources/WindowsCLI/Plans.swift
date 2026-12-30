@@ -123,7 +123,13 @@ func plan(_ args: [String]) throws -> Reply {
             p = p.with(refreshTimes: r.refreshTimes)
             return result(p, revision: config.revision, applied: false, title: tr("按工作时段推荐（模型估算，未保存）", "Work-hours recommendation (model estimate, not saved)"))
         }
-        if !apply { return result(p, revision: config.revision, applied: false, title: tr("预览，未保存", "Preview, not saved")) }
+        if !apply {
+            var reply = result(p, revision: config.revision, applied: false, title: tr("预览，未保存", "Preview, not saved"))
+            let notes = p.notes(autoContinueOn: store.windowsGrants(for: config).continuation)
+            reply.fields["notes"] = notes.map { ["code": $0.code, "message": $0.message] }
+            for note in notes { reply.text += "\n" + note.message }
+            return reply
+        }
         // Always pin the snapshot used above, even if the caller omitted --expect-revision.
         let saved = try store.update(expectRevision: expected ?? config.revision, by: "windows-cli") { $0.upsertProfile(p, activate: true) }
         return result(p, revision: saved.revision, applied: true, title: tr("已保存本地计划，未更改授权", "Saved local plan; permissions unchanged"))
