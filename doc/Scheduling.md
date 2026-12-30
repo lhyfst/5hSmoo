@@ -19,7 +19,11 @@ For example, the 08:00–12:00 work period is four hours long. Reserving its las
 
 **Does a continuation mark move with a late opening?** Not in 0.5.0. An **Open + continue** mark at 05:00 allows an eligible continuation from 05:00 through 05:03. Those three minutes are for checking the account, quota, and original conversation. In the 06:02 example the Mac can send the small opening request, but not the continuation. The 24-hour lookback searches *backward* for interrupted conversations; it does not extend the mark. On Windows the tray must observe the scheduled minute while running. Starting the app or waking the PC after a missed opening does not catch it up.
 
+**Proposed change (not in 0.5.0).** A continuation mark would follow that same opening until its ordinary cutoff. In the example, recovery at 06:02 could resume an eligible conversation; at 06:30 the opening and its mark would both be skipped. The mark would not move to the next opening.
+
 **Does the screen have to stay on?** No. With the app running, Codex signed in and the computer online, locking the screen or turning off only the display does not stop scheduling. System sleep, hibernation, shutdown or quitting the app does. A closed lid matters only if the computer actually sleeps. 5hSmoo does not wake the machine, and a task that needs human approval still needs it.
+
+For overnight use on a plugged-in MacBook, you don't need a separate keep-awake app. Under **System Settings → Battery → Options**, you can [prevent automatic sleeping on the power adapter when the display is off](https://support.apple.com/guide/mac-help/mchle41a6ccd/mac). This does not override lid-close or manual sleep. 5hSmoo does not change this setting.
 
 [Back to the English README](../README.md)
 
@@ -40,6 +44,10 @@ For example, the 08:00–12:00 work period is four hours long. Reserving its las
 
 **补开会把续跑标记一起带过去吗？** 0.5.0 不会。05:00 标记「开窗＋继续」，只允许在 05:00 至 05:03 之间发起符合条件的续跑；三分钟留给账号、额度和原对话的核验。上例 06:02 可以发普通开窗请求，但不能续跑。「回查 24 小时」是往回找中断的对话，不是往后等 24 小时。Windows 则要求托盘运行并经过计划时刻；错过之后才启动或唤醒，不补开。
 
+**讨论中的改法（0.5.0 尚未实现）。** 续跑标记跟随同一次开窗，使用它原有的普通补开截止。上例若在 06:02 恢复额度，可以续跑符合条件的原对话；若在 06:30 才恢复，这次开窗和续跑一起跳过，标记不会转到下一窗。
+
 **必须一直亮屏吗？** 不必。应用在运行、Codex 已登录、电脑联网且系统醒着时，锁屏或仅熄屏都可以调度。系统睡眠、休眠、关机或退出应用时不能执行。合盖要看系统是否真的睡眠；5hSmoo 不会唤醒电脑，也不会替你通过需要人工处理的审批。
+
+MacBook 接电过夜，不必另装防休眠软件。可在 **系统设置 → 电池 → 选项** 打开[使用电源适配器供电且显示器关闭时，防止自动进入睡眠](https://support.apple.com/zh-hans/guide/mac-help/mchle41a6ccd/mac)。屏幕仍会正常熄灭，这个选项不阻止合盖或手动睡眠；5hSmoo 不会更改它。
 
 [返回中文首页](../README_zh.md)

@@ -4,7 +4,7 @@ A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference
 
 Codex on ChatGPT Plus has a **five-hour quota window**. On macOS and Windows, 5hSmoo can open it early so the reset falls midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
 
-**At the scheduled time, 5hSmoo must be running and your computer must be awake and online.** The screen can be locked or off. If your MacBook is asleep with the lid closed, or shut down, 5hSmoo cannot open a window or resume a task. It does not wake your Mac.
+**Your computer must be awake and online to open a quota window** (the screen can be off, but the computer can’t be asleep).
 
 ## How it works
 
@@ -14,7 +14,7 @@ Suppose you work **08:00–12:00**. If your first request is at 08:00, the reset
 
 ![A 05:00 opening resets at 10:00. During an 08:00–12:00 work session, the first two hours use the remaining quota and the last two use fresh quota.](Resources/Brand/Window-timing-en.svg)
 
-If the previous window is still active, 5hSmoo won’t start another. On macOS a late opening may still be useful; Windows skips missed openings. A late opening does not carry permission to resume a task. [How late openings and continuation work](doc/Scheduling.md).
+If an opening is missed, macOS may open the window later; Windows skips it. [Late openings and continuation](doc/Scheduling.md).
 
 ## Install
 

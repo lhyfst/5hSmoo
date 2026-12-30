@@ -4,7 +4,7 @@ A *smoother* way to work with Codex’s *five-hour* limit. · [CLI 命令手
 
 ChatGPT Plus 有五小时额度限制。在 macOS 和 Windows 上，5hSmoo 都能帮你提前开启 Codex 的 **5h 额度窗口**，尽量让额度在工作中途刷新。如果任务因限额中断，额度恢复后也可以在你选定的开窗时刻自动续跑。
 
-**到点时，5hSmoo 必须在运行，电脑必须保持唤醒并联网。** 锁屏或熄屏都没关系，只要系统没有睡眠。MacBook 合盖睡眠或关机时，5hSmoo 不能开窗或续跑，也不会自动唤醒电脑。
+**开窗时电脑须保持唤醒并联网**（可以熄屏，不能睡眠）。
 
 ## 工作原理
 
@@ -14,7 +14,7 @@ ChatGPT Plus 有五小时额度限制。在 macOS 和 Windows 上，5hSmoo 都�
 
 ![05:00 开窗，10:00 刷新。在 08:00–12:00 的工作时段里，前两小时用第一窗余量，后两小时用第二窗额度。](Resources/Brand/Window-timing.svg)
 
-上一窗还在计时时，不会强开新窗。错过计划时刻后，macOS 可能补开，Windows 会跳过；当前版本的补开不会顺延续跑授权。详见[开窗延期与续跑规则](doc/Scheduling.md#简体中文)。
+错过计划时刻后，macOS 可能补开，Windows 会跳过。详见[开窗延期与续跑规则](doc/Scheduling.md#简体中文)。
 
 ## 安装
 
