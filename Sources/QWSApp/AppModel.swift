@@ -190,7 +190,7 @@ final class AppModel: ObservableObject {
         if on { refresh() }
     }
 
-    /// The one "自动开窗" switch shown in the menu panel and in settings. On = automatic opening accepted under the
+    /// The menu panel's “Enable” switch. On = automatic opening accepted under the
     /// current machine rule and not paused; switching on also clears an indefinite pause and accepts the rule (an
     /// upgraded install sees it off until switched on — no separate "confirm rule" button).
     var automationSwitch: Bool {

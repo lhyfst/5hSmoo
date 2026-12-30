@@ -155,7 +155,7 @@ struct OnboardingView: View {
                 .font(.callout)
             }
             if !codexReady && model.snapshot != nil {
-                Text(tr("Codex 还没就绪：先保存方案，检测通过后在「概览」里打开自动开窗。", "Codex is not ready: save the plan now and turn on automatic opening in Overview once the check passes.")).foregroundStyle(Palette.warn)
+                Text(tr("Codex 还没就绪。先保存方案，检测通过后在菜单栏小窗打开「启用」。", "Codex is not ready. Save your plan, then turn on Enable in the menu bar panel once the check passes.")).foregroundStyle(Palette.warn)
             }
         }
     }
@@ -374,12 +374,6 @@ struct OverviewView: View {
     private var settingsCard: some View {
         let c = model.snapshot?.config
         return Card(tr("设置", "Settings")) {
-            // Notes only where the title alone could mislead: the two switches that spend quota.
-            SwitchRow(title: tr("自动开窗", "Automatic opening"),
-                      isOn: Binding(get: { model.automationSwitch }, set: { model.setAutomationSwitch($0) }))
-            Divider()
-            AutoContinueRow()
-            Divider()
             SwitchRow(title: tr("接电时防止自动睡眠", "Prevent idle sleep on AC power"),
                       isOn: Binding(get: { model.keepAwakeOnAC }, set: { model.setKeepAwakeOnAC($0) }))
                 .help(tr("仅在自动开窗启用且有计划时生效。屏幕可以熄灭。", "Only while automatic opening is enabled with a schedule. The display can turn off."))
@@ -394,6 +388,8 @@ struct OverviewView: View {
                     Button(tr("打开登录项设置", "Open Login Items")) { LoginItem.openSystemSettings() }.controlSize(.small)
                 }
             }
+            Divider()
+            AutoContinueRow()
             Divider()
             SwitchRow(title: tr("通知", "Notifications"),
                       isOn: Binding(get: { c?.automation.notifications ?? false }, set: { model.setNotifications($0) }),

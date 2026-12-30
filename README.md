@@ -58,7 +58,7 @@ Open **5hSmoo → Settings → Plan**.
 
 1. **Mark your work hours.** Drag across the **Work** row to mark when you use Codex most.
 2. **Choose when you want fresh quota.** Pick a time inside each work period, not after it ends.
-3. **Count back five hours.** Click the **Openings** row to add that earlier time, or drag a label to move it. Turn on **Automatic opening** in **Overview** and leave the app running and your computer awake at opening time.
+3. **Count back five hours.** Click the **Openings** row to add that earlier time, or drag a label to move it. Click 5hSmoo in the menu bar and turn on **Enable** to run your plan. Leave the app running and your Mac awake at opening time.
 
 <table align="center">
   <thead>
