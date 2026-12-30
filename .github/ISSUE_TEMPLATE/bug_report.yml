@@ -1,0 +1,32 @@
+name: 问题报告 / Bug report
+description: 请只贴脱敏信息 / Please share redacted information only
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请勿粘贴对话正文或标题、邮箱、账号 ID、个人截图或整个数据目录。
+        Do not include conversation text or titles, email addresses, account IDs, personal screenshots, or your data directory.
+  - type: textarea
+    id: observed
+    attributes:
+      label: 发生了什么 / What happened
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的行为 / What you expected
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏诊断 / Redacted diagnostics
+      description: '可选（macOS）：`smoo doctor --redact` 的输出。 / Optional on macOS: output of `smoo doctor --redact`.'
+      render: text
+  - type: textarea
+    id: plan
+    attributes:
+      label: 作息 / Plan
+      description: '可选。合成示例即可，无需提供个人时间。 / Optional. A synthetic schedule is enough; personal times are not needed.'
+  - type: textarea
+    id: reasons
+    attributes:
+      label: 原因码 / Reason codes
+      description: '可选（macOS）：`smoo log --tail 20` 中的 code 列。 / Optional on macOS: the code column of `smoo log --tail 20`.'

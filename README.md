@@ -1,6 +1,6 @@
 # [<img src="Resources/Brand/AppIcon.svg" width="40" height="40" alt="5hSmoo logo">](Resources/Brand/AppIcon-1024.png "Full-size logo · 5h = five hours; Smoo = smoother") 5hSmoo [![Read in Simplified Chinese](Resources/Brand/Language-switch.svg)](README_zh.md "简体中文")
 
-A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference](CLI.md) · [MIT](LICENSE)
+A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference](doc/CLI.md) · [MIT](LICENSE)
 
 Codex on ChatGPT Plus has a **five-hour quota window**. On macOS and Windows, 5hSmoo can open it early so the reset falls midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
 
@@ -13,6 +13,8 @@ You choose when to open a window. If no window is active at that time, 5hSmoo se
 Suppose you work **08:00–12:00**. If your first request is at 08:00, the reset comes at 13:00, after you finish. **Open at 05:00 instead, and the reset falls at 10:00.** You can use the first window’s remaining quota before 10:00 and fresh quota for the rest of the morning.
 
 ![A 05:00 opening resets at 10:00. During an 08:00–12:00 work session, the first two hours use the remaining quota and the last two use fresh quota.](Resources/Brand/Window-timing-en.svg)
+
+If the previous window is still active, 5hSmoo won’t start another. On macOS a late opening may still be useful; Windows skips missed openings. A late opening does not carry permission to resume a task. [How late openings and continuation work](doc/Scheduling.md).
 
 ## Install
 
@@ -44,7 +46,7 @@ Keep my schedule and automatic sending settings unchanged. Tell me the install p
 Automatic opening and continuation are both off by default. Planning and viewing quota do not turn them on.
 
 1. Sign in to GitHub and open [Windows preview builds](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=is%3Asuccess). Choose a successful run and download **`5hSmoo-Windows-x64`** under **Artifacts**. The preview is unsigned.
-2. Extract the download. In PowerShell, run `Get-FileHash .\5hSmoo-Windows-x64.zip` and compare the result with the included `.sha256` file. Extract the inner ZIP and keep both executables and the DLLs together. Double-click **`5hSmoo.exe`** to open the desktop app (currently in Chinese); `smoo.exe` is the [command-line interface](CLI.md#windows-x64).
+2. Extract the download. In PowerShell, run `Get-FileHash .\5hSmoo-Windows-x64.zip` and compare the result with the included `.sha256` file. Extract the inner ZIP and keep both executables and the DLLs together. Double-click **`5hSmoo.exe`** to open the desktop app (currently in Chinese); `smoo.exe` is the [command-line interface](doc/CLI.md#windows-x64).
 3. Enter your work hours and opening times, preview the schedule, then save it. To open windows automatically, sign in to the native Codex CLI with your personal Plus account and enable automatic opening. Keep 5hSmoo running in the tray and the PC awake. Missed openings are skipped.
 4. For an opening that should also resume an interrupted task, mark that time in the schedule and separately enable continuation. For example, mark only **20:00**. If 5hSmoo observed the five-hour quota run out and recover, it can resume an eligible conversation instead of sending the small opening request.
 

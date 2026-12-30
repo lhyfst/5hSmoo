@@ -1,6 +1,6 @@
 # [<img src="Resources/Brand/AppIcon.svg" width="40" height="40" alt="5hSmoo 图标">](Resources/Brand/AppIcon-1024.png "查看大图 · 5h 指五小时，Smoo 取自 smoother") 5hSmoo [![切换到英文](Resources/Brand/Language-switch.svg)](README.md "English")
 
-A *smoother* way to work with Codex’s *five-hour* limit. · [CLI 命令手册](CLI.md) · [MIT](LICENSE)
+A *smoother* way to work with Codex’s *five-hour* limit. · [CLI 命令手册](doc/CLI.md) · [MIT](LICENSE)
 
 ChatGPT Plus 有五小时额度限制。在 macOS 和 Windows 上，5hSmoo 都能帮你提前开启 Codex 的 **5h 额度窗口**，尽量让额度在工作中途刷新。如果任务因限额中断，额度恢复后也可以在你选定的开窗时刻自动续跑。
 
@@ -13,6 +13,8 @@ ChatGPT Plus 有五小时额度限制。在 macOS 和 Windows 上，5hSmoo 都�
 假设你 **08:00–12:00** 集中工作。08:00 开工才发第一条请求，要到 13:00 才刷新。**改在 05:00 开窗，10:00 就能刷新**：上午前两小时用第一窗的余量，后两小时用新一窗的额度。
 
 ![05:00 开窗，10:00 刷新。在 08:00–12:00 的工作时段里，前两小时用第一窗余量，后两小时用第二窗额度。](Resources/Brand/Window-timing.svg)
+
+上一窗还在计时时，不会强开新窗。错过计划时刻后，macOS 可能补开，Windows 会跳过；当前版本的补开不会顺延续跑授权。详见[开窗延期与续跑规则](doc/Scheduling.md#简体中文)。
 
 ## 安装
 
@@ -44,7 +46,7 @@ bash scripts/build_app.sh
 自动开窗和自动续跑默认都关闭。排计划、查额度不会打开这两个开关。
 
 1. 登录 GitHub，打开 [Windows 预览版构建页](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=is%3Asuccess)，选择一次成功的构建，在 **Artifacts** 下下载 **`5hSmoo-Windows-x64`**。预览版尚未签名。
-2. 解压下载的文件。在 PowerShell 中运行 `Get-FileHash .\5hSmoo-Windows-x64.zip`，与随附 `.sha256` 文件中的校验值核对，再解压内层 ZIP。保留同目录的两个程序和 DLL。双击 **`5hSmoo.exe`** 打开图形界面；`smoo.exe` 是[命令行工具](CLI.md#windows-x64)。
+2. 解压下载的文件。在 PowerShell 中运行 `Get-FileHash .\5hSmoo-Windows-x64.zip`，与随附 `.sha256` 文件中的校验值核对，再解压内层 ZIP。保留同目录的两个程序和 DLL。双击 **`5hSmoo.exe`** 打开图形界面；`smoo.exe` 是[命令行工具](doc/CLI.md#windows-x64)。
 3. 填好工作时段和开窗时刻，点「预览草稿」，核对后再点「保存预览」。需要到点开窗时，用个人 Plus 账号登录原生 Codex CLI，开启「自动开窗」，并让托盘保持运行、电脑保持唤醒。错过的开窗不会补发。
 4. 想在某一窗续跑，就把该时刻也填进「续跑时刻」，保存后再开启「自动续跑」。例如只填 **20:00**。如果 5hSmoo 观测到五小时额度耗尽并恢复，到点时会续跑符合条件的原对话，而不是另外再发一条开窗请求。
 

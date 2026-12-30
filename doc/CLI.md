@@ -1,6 +1,6 @@
 # `smoo` CLI · 命令行指南
 
-[English README](README.md) · [中文首页](README_zh.md)
+[English README](../README.md) · [中文首页](../README_zh.md)
 
 ## Windows x64
 
@@ -131,7 +131,7 @@ smoo plan recommend --habit --habit-scope work --blocks 09:00-13:00 --days 14 --
 | `usage [--weeks N] [--slot M]` | Average intensity by time of day. Default 4 weeks (clamped to 1–12); slot length **15, 30 or 60** minutes (default 30). `windowsPerHour: 1` means one window's worth used per hour, not one opening per hour; check `observed` for coverage. 没有读数不等于没有使用。 |
 | `log [--tail N] [--kind KIND]` | Filter local events by kind, then take the last N (default 40, minimum 1). Kinds include `anchor`, `decision`, `power`, `read`, `notice`, `config`. 按类型过滤后取最近 N 条。 |
 | `repair ledger` | Only for a damaged opening ledger: moves it aside, preserves the original, and removes that block on future checks. Healthy ledger: no change. 只修复损坏的开窗记录；不授予新权限。 |
-| `simulate [OPTIONS]` | Offline comparison on synthetic scenarios, not real usage. `--scenario` and `--strategy` take `all` (defaults) or **one comma-separated list** of IDs. `--heavy-hours` = hours of heavy use per full window (default 3); `--days` = simulation days (28); `--poll` = simulated polling minutes (10). Use positive values. `--events` includes the timeline; repeat `--param key=value` for strategy-specific overrides. 离线模拟；天数与习惯分析各自独立，结果不保存为方案。 [Scenario IDs / 场景列表](Sources/QWSCore/Sim/SyntheticScenarios.swift) |
+| `simulate [OPTIONS]` | Offline comparison on synthetic scenarios, not real usage. `--scenario` and `--strategy` take `all` (defaults) or **one comma-separated list** of IDs. `--heavy-hours` = hours of heavy use per full window (default 3); `--days` = simulation days (28); `--poll` = simulated polling minutes (10). Use positive values. `--events` includes the timeline; repeat `--param key=value` for strategy-specific overrides. 离线模拟；天数与习惯分析各自独立，结果不保存为方案。 [Scenario IDs / 场景列表](../Sources/QWSCore/Sim/SyntheticScenarios.swift) |
 | `language`, `language zh`, `language en` | Show language, or store one for app and CLI. Default `zh`; `QWS_LANG=en` or `QWS_LANG=zh` overrides it for one invocation. 只改显示；命令、JSON 字段、错误码不随语言改变。 |
 | `version`, `help` | Version: `--version`, `-V`. Global help: no command, `--help`, `-h` (not per-command help). Aliases: `profiles`, `strategies`, `logs`, `sim`, `lang`. 查版本与总帮助；别名与原命令用法相同。 |
 
