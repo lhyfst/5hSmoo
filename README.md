@@ -20,7 +20,7 @@ If an opening is missed, macOS may open the window later; Windows skips it. [Lat
 
 ### macOS (stable)
 
-**From an app package:** Open the [latest stable release](https://github.com/lhyfst/5hSmoo/releases/latest). If a notarized app ZIP is available for your computer, unzip it, drag `5hSmoo.app` into Applications, and open it. If you see only `Source code (zip)`, build from source instead.
+**From an app package:** Open the [latest stable release](https://github.com/lhyfst/5hSmoo/releases/latest). If a notarized app ZIP is available for your computer, unzip it, drag `5hSmoo.app` into Applications, and open it. If there is no notarized app, extract the **macOS build-from-source ZIP** and run `bash scripts/build_app.sh` inside the extracted project (Swift 6 or newer).
 
 **Build from source:** You’ll need Apple’s Command Line Tools with Swift 6 or newer. If they aren’t installed, run `xcode-select --install` first. Then run:
 
@@ -45,8 +45,8 @@ Keep my schedule and automatic sending settings unchanged. Tell me the install p
 
 Automatic opening and continuation are both off by default. Planning and viewing quota do not turn them on.
 
-1. Sign in to GitHub and open [Windows preview builds](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=is%3Asuccess). Choose a successful run and download **`5hSmoo-Windows-x64`** under **Artifacts**. The preview is unsigned.
-2. Extract the download. In PowerShell, run `Get-FileHash .\5hSmoo-Windows-x64.zip` and compare the result with the included `.sha256` file. Extract the inner ZIP and keep both executables and the DLLs together. Double-click **`5hSmoo.exe`** to open the desktop app (currently in Chinese); `smoo.exe` is the [command-line interface](doc/CLI.md#windows-x64).
+1. Download the **Windows x64 portable ZIP** and `SHA256SUMS.txt` from the [latest release](https://github.com/lhyfst/5hSmoo/releases/latest). The Windows preview is unsigned.
+2. Check the ZIP with `Get-FileHash` in PowerShell and compare it with the matching entry in `SHA256SUMS.txt`. Extract it once, keep both executables and the DLLs together, and double-click **`5hSmoo.exe`**. The desktop app is in Chinese; `smoo.exe` is the [command-line interface](doc/CLI.md#windows-x64).
 3. Enter your work hours and opening times, preview the schedule, then save it. To open windows automatically, sign in to the native Codex CLI with your personal Plus account and enable automatic opening. Keep 5hSmoo running in the tray and the PC awake. Missed openings are skipped.
 4. For an opening that should also resume an interrupted task, mark that time in the schedule and separately enable continuation. For example, mark only **20:00**. If 5hSmoo observed the five-hour quota run out and recover, it can resume an eligible conversation instead of sending the small opening request.
 

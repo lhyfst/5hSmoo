@@ -20,7 +20,7 @@ ChatGPT Plus 有五小时额度限制。在 macOS 和 Windows 上，5hSmoo 都�
 
 ### macOS 稳定版
 
-**从安装包安装：** 打开[最新稳定版 Release](https://github.com/lhyfst/5hSmoo/releases/latest)。如果有适合本机的已公证 App 压缩包，解压后把 `5hSmoo.app` 拖进「应用程序」，双击打开即可。如果只有 `Source code (zip)`，请从源码安装。
+**从安装包安装：** 打开[最新稳定版 Release](https://github.com/lhyfst/5hSmoo/releases/latest)。如果有适合本机的已公证 App 压缩包，解压后把 `5hSmoo.app` 拖进「应用程序」，双击打开即可。如果没有已公证的 App，下载 **macOS 源码构建 ZIP**，解压后在项目目录运行 `bash scripts/build_app.sh`（需要 Swift 6 或更新版本）。
 
 **从源码安装：** 编译需要带 Swift 6 或更新版本的 Apple 命令行工具。没有工具时，先在终端运行 `xcode-select --install`。然后运行：
 
@@ -45,8 +45,8 @@ bash scripts/build_app.sh
 
 自动开窗和自动续跑默认都关闭。排计划、查额度不会打开这两个开关。
 
-1. 登录 GitHub，打开 [Windows 预览版构建页](https://github.com/lhyfst/5hSmoo/actions/workflows/windows.yml?query=is%3Asuccess)，选择一次成功的构建，在 **Artifacts** 下下载 **`5hSmoo-Windows-x64`**。预览版尚未签名。
-2. 解压下载的文件。在 PowerShell 中运行 `Get-FileHash .\5hSmoo-Windows-x64.zip`，与随附 `.sha256` 文件中的校验值核对，再解压内层 ZIP。保留同目录的两个程序和 DLL。双击 **`5hSmoo.exe`** 打开图形界面；`smoo.exe` 是[命令行工具](doc/CLI.md#windows-x64)。
+1. 从[最新 Release](https://github.com/lhyfst/5hSmoo/releases/latest) 下载 **Windows x64 便携 ZIP** 和 `SHA256SUMS.txt`。Windows 预览版尚未签名。
+2. 在 PowerShell 中用 `Get-FileHash` 核对 ZIP 与 `SHA256SUMS.txt` 中同名文件的校验值。解压一次，保留同目录的两个程序和 DLL，双击 **`5hSmoo.exe`** 打开图形界面；`smoo.exe` 是[命令行工具](doc/CLI.md#windows-x64)。
 3. 填好工作时段和开窗时刻，点「预览草稿」，核对后再点「保存预览」。需要到点开窗时，用个人 Plus 账号登录原生 Codex CLI，开启「自动开窗」，并让托盘保持运行、电脑保持唤醒。错过的开窗不会补发。
 4. 想在某一窗续跑，就把该时刻也填进「续跑时刻」，保存后再开启「自动续跑」。例如只填 **20:00**。如果 5hSmoo 观测到五小时额度耗尽并恢复，到点时会续跑符合条件的原对话，而不是另外再发一条开窗请求。
 
