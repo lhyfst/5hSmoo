@@ -15,6 +15,7 @@ let platformTargets: [Target] = [
     .target(name: "QWSCodex", dependencies: ["QWSCore"]),
     .executableTarget(name: "smoo", dependencies: ["QWSCore", "QWSCodex"]),
     .executableTarget(name: "QWSApp", dependencies: ["QWSCore", "QWSCodex"]),
+    .testTarget(name: "QWSAppTests", dependencies: ["QWSApp", "QWSCore"]),
     .testTarget(name: "QWSCodexTests", dependencies: ["QWSCore", "QWSCodex"]),
 ]
 #endif

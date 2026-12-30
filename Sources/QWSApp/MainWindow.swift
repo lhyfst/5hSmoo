@@ -380,6 +380,11 @@ struct OverviewView: View {
             Divider()
             AutoContinueRow()
             Divider()
+            SwitchRow(title: tr("接电时防止自动睡眠", "Prevent idle sleep on AC power"),
+                      isOn: Binding(get: { model.keepAwakeOnAC }, set: { model.setKeepAwakeOnAC($0) }))
+                .help(tr("仅在自动开窗启用且有计划时生效。屏幕可以熄灭。", "Only while automatic opening is enabled with a schedule. The display can turn off."))
+                .accessibilityIdentifier("keepAwakeOnAC")
+            Divider()
             SwitchRow(title: tr("开机自动启动", "Open at login"),
                       isOn: Binding(get: { model.loginItemEnabled }, set: { model.setLaunchAtLogin($0) }),
                       disabled: !LoginItem.isAvailable)

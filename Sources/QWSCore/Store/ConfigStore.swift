@@ -101,6 +101,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     private var standardDayVersion: Int = 2
     /// Interface language (nil = default, Simplified Chinese). Changing it never touches plans or schedules.
     public var language: Lang? = nil
+    /// macOS-only power preference, not a grant to open windows or continue a conversation.
+    public var keepAwakeOnAC = false
 
     /// Show the first-run setup only to people who have not configured anything yet.
     public var needsOnboarding: Bool { onboardedAt == nil && plan.isEmpty }
@@ -109,10 +111,11 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public func isPaused(at now: Date) -> Bool { paused || (pausedUntil?.isActive(at: now) ?? false) }
 
     /// Everything that affects what may be sent. A change during the pre-send checks cancels the run; changes to
-    /// display preferences (language) do not.
+    /// display and power preferences do not.
     public var dispatchSignature: String {
         var c = self
         c.language = nil
+        c.keepAwakeOnAC = false
         for i in c.profiles.indices { c.profiles[i].recommendationSource = nil }
         c.revision = 0
         c.updatedAt = nil
@@ -143,6 +146,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         profiles = try c.decodeIfPresent([RefreshProfile].self, forKey: .profiles) ?? []
         activeProfileID = try c.decodeIfPresent(String.self, forKey: .activeProfileID)
         language = try? c.decodeIfPresent(Lang.self, forKey: .language)
+        keepAwakeOnAC = (try? c.decode(Bool.self, forKey: .keepAwakeOnAC)) ?? false
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
         updatedBy = try c.decodeIfPresent(String.self, forKey: .updatedBy)
         standardDayVersion = try c.decodeIfPresent(Int.self, forKey: .standardDayVersion) ?? 1

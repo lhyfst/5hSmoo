@@ -1,5 +1,15 @@
 import Foundation
 
+extension AppConfig {
+    /// A power preference is independent of quota availability and grants no permission to send.
+    public func allowsIdleSleepPrevention(at now: Date, ledgerCorrupt: Bool) -> Bool {
+        guard keepAwakeOnAC, automation.openingAccepted, plan.validate().isEmpty, profileIssues.isEmpty,
+              SendGate.ruleBlock(config: self, now: now, ledgerCorrupt: ledgerCorrupt) == nil,
+              let strategy else { return false }
+        return (try? StrategyRegistry.make(strategy.id, strategy.parameters)) != nil
+    }
+}
+
 /// Read-only interpretation of `pmset -g` and `pmset -g sched`. The app never changes power settings.
 public struct PowerSettings: Codable, Equatable, Sendable {
     /// System sleep idle minutes currently in use; 0 = never sleeps automatically.

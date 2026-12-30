@@ -23,7 +23,7 @@ For example, the 08:00–12:00 work period is four hours long. Reserving its las
 
 **Does the screen have to stay on?** No. With the app running, Codex signed in and the computer online, locking the screen or turning off only the display does not stop scheduling. System sleep, hibernation, shutdown or quitting the app does. A closed lid matters only if the computer actually sleeps. 5hSmoo does not wake the machine, and a task that needs human approval still needs it.
 
-For overnight use on a plugged-in MacBook, you don't need a separate keep-awake app. Under **System Settings → Battery → Options**, you can [prevent automatic sleeping on the power adapter when the display is off](https://support.apple.com/guide/mac-help/mchle41a6ccd/mac). This does not override lid-close or manual sleep. 5hSmoo does not change this setting.
+In builds with **Overview → Settings → Prevent idle sleep on AC power**, you can turn this on for an active automatic opening schedule. It is off by default. The display may turn off; unplugging, pausing automatic opening, or quitting releases the request. It neither changes [macOS power settings](https://support.apple.com/guide/mac-help/mchle41a6ccd/mac) nor guarantees closed-lid operation.
 
 [Back to the English README](../README.md)
 
@@ -48,6 +48,6 @@ For overnight use on a plugged-in MacBook, you don't need a separate keep-awake 
 
 **必须一直亮屏吗？** 不必。应用在运行、Codex 已登录、电脑联网且系统醒着时，锁屏或仅熄屏都可以调度。系统睡眠、休眠、关机或退出应用时不能执行。合盖要看系统是否真的睡眠；5hSmoo 不会唤醒电脑，也不会替你通过需要人工处理的审批。
 
-MacBook 接电过夜，不必另装防休眠软件。可在 **系统设置 → 电池 → 选项** 打开[使用电源适配器供电且显示器关闭时，防止自动进入睡眠](https://support.apple.com/zh-hans/guide/mac-help/mchle41a6ccd/mac)。屏幕仍会正常熄灭，这个选项不阻止合盖或手动睡眠；5hSmoo 不会更改它。
+在带有此功能的 macOS 版本中，可在 **概览 → 设置 → 接电时防止自动睡眠** 打开此选项，默认为关。自动开窗启用且有有效计划时，接电可防止系统因空闲入睡，屏幕仍可熄灭。拔电、暂停自动开窗或退出应用即解除；不更改 [macOS 电源设置](https://support.apple.com/zh-hans/guide/mac-help/mchle41a6ccd/mac)，不保证合盖后仍可运行。
 
 [返回中文首页](../README_zh.md)

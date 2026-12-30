@@ -35,6 +35,10 @@ final class AppModel: ObservableObject {
     private var observers: [NSObjectProtocol] = []
     /// Held only while automation is on: keeps timers on time (no App Nap) but still allows idle system sleep.
     private var activity: NSObjectProtocol?
+    @Published private(set) var keepAwakeOnAC = false
+    private let idleSleep = IdleSleepController()
+    private var schedulerRunning = false
+    private var sleepConfigMonitor: ScheduleDirectoryMonitor?
 
     init(store: ConfigStore = ConfigStore()) {
         self.store = store
@@ -63,8 +67,12 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
+        guard !schedulerRunning else { return }
+        schedulerRunning = true
         migrateIfNeeded()
         observePowerEvents()
+        idleSleep.start { [weak self] in self?.syncIdleSleep() }
+        syncIdleSleep()
         refresh()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: Self.pollSeconds, repeats: true) { [weak self] _ in
@@ -73,6 +81,9 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        schedulerRunning = false
+        idleSleep.stop()
+        sleepConfigMonitor = nil
         timer?.invalidate()
         timer = nil
         confirmTimer?.invalidate()
@@ -93,6 +104,7 @@ final class AppModel: ObservableObject {
         } catch {
             lastError = "\(error)"
         }
+        syncIdleSleep()
     }
 
     // MARK: - Scheduling
@@ -361,8 +373,31 @@ final class AppModel: ObservableObject {
         reloadCached()
     }
 
+    func setKeepAwakeOnAC(_ on: Bool) {
+        apply { $0.keepAwakeOnAC = on }
+    }
+
+    /// Re-read local policy, never a potentially stale quota snapshot. A CLI pause/off must also release the assertion.
+    private func syncIdleSleep() {
+        if schedulerRunning, sleepConfigMonitor == nil {
+            sleepConfigMonitor = ScheduleDirectoryMonitor(directory: store.directory) { [weak self] invalidated in
+                guard let self, self.schedulerRunning else { return }
+                if invalidated { self.sleepConfigMonitor = nil }
+                self.syncIdleSleep()
+            }
+        }
+        let config = try? store.load()
+        let preference = config?.keepAwakeOnAC ?? false
+        if keepAwakeOnAC != preference { keepAwakeOnAC = preference }
+        guard schedulerRunning, sleepConfigMonitor != nil, preference, let config else {
+            idleSleep.setEligible(false)
+            return
+        }
+        idleSleep.setEligible(config.allowsIdleSleepPrevention(at: Date(), ledgerCorrupt: ledgerCorrupt))
+    }
+
     private func updateActivity(_ config: AppConfig) {
-        let wanted = config.automation.openingAccepted && config.strategy != nil
+        let wanted = schedulerRunning && config.automation.openingAccepted && config.strategy != nil
         if wanted, activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                                                              reason: "按计划在到点时开窗")
@@ -444,6 +479,8 @@ final class AppModel: ObservableObject {
             let result = Result { try Self.read(store: store, count: count) }
             DispatchQueue.main.async {
                 self.isRefreshing = false
+                guard self.schedulerRunning else { return }
+                self.syncIdleSleep()
                 switch result {
                 case .success(let s):
                     self.snapshot = s

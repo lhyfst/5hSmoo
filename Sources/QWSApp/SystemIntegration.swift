@@ -37,6 +37,26 @@ enum LoginItem {
     }
 }
 
+/// ConfigStore replaces config.json atomically, so watch its directory rather than a stale file inode.
+final class ScheduleDirectoryMonitor {
+    private let source: DispatchSourceFileSystemObject
+
+    init?(directory: URL, changed: @escaping @MainActor (_ invalidated: Bool) -> Void) {
+        let fd = open(directory.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete, .revoke], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let invalidated = !self.source.data.intersection([.rename, .delete, .revoke]).isEmpty
+            MainActor.assumeIsolated { changed(invalidated) }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+    }
+
+    deinit { source.cancel() }
+}
+
 enum Notifier {
     static var isAvailable: Bool { AppBundle.isBundled }
 
