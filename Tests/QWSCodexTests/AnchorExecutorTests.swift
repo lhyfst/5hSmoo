@@ -169,6 +169,123 @@ final class AnchorExecutorTests: XCTestCase {
         XCTAssertEqual(sender.sends, 1)
     }
 
+    func testObservedConsecutiveOpeningsWaitForActualResetAndConfirmAgain() throws {
+        try enableAutomation(profile: RefreshProfile(name: "QA", refreshTimes: [LocalTime(10), LocalTime(15)]))
+        let config = try store.load()
+        var clock = OpeningClock()
+        func tick(_ date: Date) -> Date? {
+            world.now = date
+            return clock.tick(at: date, revision: config.revision, config: config)
+        }
+        XCTAssertNil(tick(at(5).addingTimeInterval(-1)))
+        let first = try XCTUnwrap(tick(at(5).addingTimeInterval(1)))
+        let a = try XCTUnwrap(executor().run(trigger: .scheduled, expectedTarget: first).attempt)
+        let reset = at(10).addingTimeInterval(30) // 05:00:01 + 25 s confirming + 4 s until counted + 5 h
+        XCTAssertEqual(a.resetsAt, reset)
+        XCTAssertEqual(a.status, .confirmed)
+        XCTAssertNil(tick(at(10).addingTimeInterval(-1)))
+        let next = try XCTUnwrap(tick(at(10).addingTimeInterval(1)))
+        let b = try XCTUnwrap(executor().run(trigger: .scheduled, expectedTarget: next).attempt)
+        XCTAssertEqual(b.status, .confirmed)
+        XCTAssertEqual(b.targetAt, at(15))
+        XCTAssertEqual(b.reasonCode, "targets.anchor_on_time")
+        XCTAssertEqual(b.startedAt, reset.addingTimeInterval(25))
+        let reads = store.loadHistory().map(\.reading.readAt).filter { $0 >= at(10) && $0 <= b.startedAt }
+        XCTAssertEqual(reads, [1, 26, 30, 55].map { at(10).addingTimeInterval($0) })
+        var lateClock = OpeningClock()
+        XCTAssertNil(lateClock.tick(at: at(10).addingTimeInterval(1), revision: config.revision, config: config))
+        XCTAssertNil(lateClock.tick(at: reset, revision: config.revision, config: config))
+        XCTAssertEqual(sender.sends, 2)
+        XCTAssertEqual(try store.loadAnchorLedgerChecked().handledTargets, [at(10), at(15)])
+        XCTAssertTrue(store.loadContinuationLedger().records.isEmpty)
+    }
+
+    func testObservedOpeningStraddlingResetKeepsItsContinuation() throws {
+        try enableAutomation(profile: RefreshProfile(name: "QA", refreshTimes: [LocalTime(10)], continueAt: [LocalTime(5)]))
+        try store.update(by: "test") {
+            $0.automation.autoContinue = true
+            $0.automation.autoContinueSince = self.at(0)
+        }
+        let w = world!
+        w.anchoredAt = at(0).addingTimeInterval(10)
+        w.used = 100
+        w.pool = "codex"
+        w.mutateFirstRead = { $0.ordinaryUsageAllowed = false; $0.limitReached = true }
+        let gateway = FakeGateway([ThreadCandidate(threadId: "t", cwd: dir.path, lastTurnId: "turn", lastTurnStatus: "failed",
+                                                   lastTurnError: "usageLimitExceeded", lastTurnEndedAt: at(4, 59))])
+        let executor = AnchorExecutor(store: store, reader: FakeReader(world: w), sender: sender, continuationGateway: gateway,
+                                      now: { w.now }, sleep: { w.advance($0) })
+        let attempt = try XCTUnwrap(executor.run(trigger: .scheduled, expectedTarget: at(10)).attempt)
+        XCTAssertEqual(attempt.startedAt, at(5).addingTimeInterval(50))
+        XCTAssertEqual(attempt.targetAt, at(10))
+        XCTAssertEqual(attempt.reasonCode, "continue.at_opening")
+        XCTAssertEqual(attempt.status, .unverified)
+        XCTAssertEqual(gateway.started.map(\.0), ["t"])
+        XCTAssertEqual(store.loadContinuationLedger().records.first?.status, .started)
+        XCTAssertEqual(sender.sends, 0)
+    }
+
+    func testObservedOpeningRecheckRejectsChangesAndCannotRepeat() throws {
+        for scenario in ["host closed", "closed during confirmation", "revoked", "account switched", "user opened", "clock jumped",
+                         "new reset", "missing permission", "late", "strict", "no target"] {
+            try setUpWithError()
+            try enableAutomation(profile: RefreshProfile(name: "QA", refreshTimes: [LocalTime(10)]))
+            let w = world!, store = self.store!, opening = at(5)
+            w.anchoredAt = at(0).addingTimeInterval(60)
+            if scenario == "account switched" { w.tags = ["acct", "acct", "other", "other"] }
+            if scenario == "late" { w.anchoredAt = at(0).addingTimeInterval(156) }
+            if scenario == "strict" {
+                w.anchoredAt = at(0).addingTimeInterval(90)
+                try store.update(by: "test") { $0.strategy = StrategySelection(id: "targets-strict", parameters: ["toleranceMinutes": 1]) }
+            }
+            let executor = AnchorExecutor(store: store, reader: FakeReader(world: w), sender: sender, now: { w.now }, sleep: { delay in
+                w.advance(scenario == "clock jumped" ? -1 : delay)
+                if scenario == "revoked", w.now == opening.addingTimeInterval(28) {
+                    _ = try? store.update(by: "test") { $0.automation.backgroundRequests = false }
+                }
+                if scenario == "user opened", w.readCount == 3 { w.anchoredAt = w.now; w.used = 10 }
+                if scenario == "new reset" { w.anchoredAt = opening.addingTimeInterval(120 - w.window) }
+                if scenario == "missing permission" { w.allowedMissing = w.readCount == 2 }
+            })
+            let result = executor.run(trigger: .scheduled, expectedTarget: scenario == "no target" ? nil : at(10), authorized: { _ in
+                if scenario == "host closed" { return w.now < opening.addingTimeInterval(28) }
+                if scenario == "closed during confirmation" { return w.now < opening.addingTimeInterval(63) }
+                return true
+            })
+            XCTAssertNil(result.attempt, scenario)
+            XCTAssertEqual(sender.sends, 0, scenario)
+            XCTAssertTrue(try store.loadAnchorLedgerChecked().attempts.isEmpty, scenario)
+            XCTAssertTrue(store.loadContinuationLedger().records.isEmpty, scenario)
+            if ["user opened", "new reset", "missing permission"].contains(scenario) { XCTAssertEqual(w.readCount, 4, scenario) }
+            if scenario == "missing permission" { XCTAssertEqual(result.reason.code, "preflight.usage_allowed") }
+            if scenario == "account switched" { XCTAssertEqual(result.reason.code, "preflight.same_account") }
+            if scenario == "closed during confirmation" {
+                XCTAssertEqual(w.readCount, 3)
+                XCTAssertEqual(w.now, opening.addingTimeInterval(63))
+            }
+            if ["late", "strict", "no target", "clock jumped", "host closed"].contains(scenario) {
+                XCTAssertEqual(w.readCount, 2, scenario)
+                XCTAssertLessThanOrEqual(w.now, opening.addingTimeInterval(28), scenario)
+            }
+        }
+    }
+
+    func testObservedOpeningDoesNotRecheckPreviouslyAttemptedTargets() throws {
+        try enableAutomation(profile: RefreshProfile(name: "QA", refreshTimes: [LocalTime(10)]))
+        for status in [AnchorStatus.failed, .notCounted, .unverified, .abandoned] {
+            world.now = at(5)
+            world.anchoredAt = at(0).addingTimeInterval(45)
+            var prior = AnchorAttempt(trigger: .scheduled, reasonCode: "targets.anchor_on_time", startedAt: at(4), targetAt: at(10), accountTag: "acct")
+            prior.status = status
+            try store.updateAnchorLedger { $0.attempts = [prior] }
+            let reads = world.readCount
+            XCTAssertNil(executor().run(trigger: .scheduled, expectedTarget: at(10)).attempt)
+            XCTAssertEqual(world.readCount - reads, 2)
+            XCTAssertEqual(try store.loadAnchorLedgerChecked().attempts, [prior])
+        }
+        XCTAssertEqual(sender.sends, 0)
+    }
+
     // MARK: Review 12-26 P0 regressions
 
     /// P0: pausing, switching automation off or changing the plan during the ~25 s of pre-send reads must cancel.
@@ -188,6 +305,23 @@ final class AnchorExecutorTests: XCTestCase {
             XCTAssertTrue(["executor.config_changed", "engine.paused"].contains(result.reason.code), "\(label): \(result.reason.code)")
             XCTAssertTrue(store.loadAnchorLedger().attempts.isEmpty, label)
         }
+    }
+
+    func testInvalidBackupStopsDispatchEvenIfRevisionWasNotBumped() throws {
+        try enableAutomation(profile: .standardDay(id: "primary", name: "Day"))
+        var invalid = try store.load()
+        invalid.profiles.append(.standardDay(id: "backup", name: "Day"))
+        let bytes = try ConfigStore.encoder.encode(invalid)
+        let url = store.configURL
+        world.midRead = {
+            do { try bytes.write(to: url, options: .atomic) }
+            catch { XCTFail("Failed to replace the fixture: \(error)") }
+        }
+        XCTAssertEqual(executor().run(trigger: .scheduled).reason.code, "executor.config_changed")
+        XCTAssertEqual(executor().run(trigger: .scheduled).reason.code, "engine.plan_invalid")
+        XCTAssertEqual(sender.sends, 0)
+        XCTAssertTrue(try store.loadAnchorLedgerChecked().attempts.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
     }
 
     /// P0: one target is processed once. 09:00–24:00 with only 10:00 used to open at ~05:00, 10:01 and 15:01.

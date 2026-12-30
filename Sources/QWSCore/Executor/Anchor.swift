@@ -65,8 +65,12 @@ public struct AnchorAttempt: Codable, Equatable, Sendable, Identifiable {
         self.accountTag = accountTag
     }
 
-    /// The request was (or may have been) sent: its target must not be served again.
+    /// Recorded before dispatch, so even a refusal or restart cannot change this opening's payload.
+    public static let continuationReason = "continue.at_opening"
+
+    /// A failed continuation consumes this occurrence, not the thread's eligibility at a later mark.
     public var occupiesTarget: Bool {
+        if reasonCode == Self.continuationReason { return true }
         switch status {
         case .sending, .confirmed, .preempted, .unverified, .abandoned: return true
         case .notCounted, .failed: return false

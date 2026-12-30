@@ -114,10 +114,25 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
         }
         func click(_ point: CGPoint) {
             // Only enqueue events in *this process* and only deliver them to the fixture window.
+            func mouse(_ type: NSEvent.EventType, at location: CGPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
+            }
+            // AppKit can rescale synthetic events in the local queue on a locked multi-display desktop.
+            // Measure the mapping without delivering the probes; never change the OCR target or click twice.
+            func mapped(_ location: CGPoint) -> CGPoint {
+                NSApp.postEvent(mouse(.leftMouseDown, at: location), atStart: true)
+                guard let probe = NSApp.nextEvent(matching: .leftMouseDown, until: Date().addingTimeInterval(0.2), inMode: .default, dequeue: true),
+                      probe.windowNumber == window.windowNumber else { require(false, "missing fixture event"); return .zero }
+                return probe.locationInWindow
+            }
+            let a = mapped(CGPoint(x: 100, y: 100)), b = mapped(CGPoint(x: 400, y: 400))
+            require(b.x > a.x && b.y > a.y, "invalid event coordinate mapping")
+            let location = CGPoint(x: 100 + (point.x - a.x) * 300 / (b.x - a.x), y: 100 + (point.y - a.y) * 300 / (b.y - a.y))
+            let actual = mapped(location)
+            require(hypot(actual.x - point.x, actual.y - point.y) < 0.5, "fixture event missed its target")
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                               windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
-                NSApp.postEvent(event, atStart: false)
+                NSApp.postEvent(mouse(type, at: location), atStart: false)
             }
             while let event = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp], until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) {
                 if event.windowNumber == window.windowNumber { window.sendEvent(event) }

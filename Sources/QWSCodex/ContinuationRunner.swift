@@ -13,7 +13,7 @@ struct ContinuationRunner {
     enum Outcome {
         case ordinary                    // no eligible task; normal opening is still safe
         case stop(Reason)                // cannot safely dispatch either payload
-        case attempted(SendResult, occupiesTarget: Bool)
+        case attempted(SendResult)       // always consumes this opening, even on explicit refusal
     }
 
     /// Only a planned opening, never a wake-up replan or a flexible catch-up. The short grace period is the
@@ -148,7 +148,7 @@ struct ContinuationRunner {
         store.log("continue", "continue.run", "开窗时续跑：已开始 \(started) 条，跳过 \(skipped.count) 条")
         if reserved {
             let result = SendResult(exit: uncertain ? .timeout : (started > 0 ? .ok : .nonzero))
-            return .attempted(result, occupiesTarget: started > 0 || uncertain)
+            return .attempted(result)
         }
         if let blocked { return .stop(blocked) }
         return ordinaryIfSafe()

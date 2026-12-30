@@ -158,6 +158,13 @@ public enum CodexStatusReader {
     /// `count` reads `interval` seconds apart within one app-server session (for floating-reset confirmation).
     public static func readSeries(runtime: CodexRuntime, salt: String, clientVersion: String, count: Int,
                                   interval: TimeInterval, timeout: TimeInterval = 20) throws -> [CodexStatus] {
+        try readSeries(runtime: runtime, salt: salt, clientVersion: clientVersion, count: count, timeout: timeout) {
+            Thread.sleep(forTimeInterval: interval)
+        }
+    }
+
+    static func readSeries(runtime: CodexRuntime, salt: String, clientVersion: String, count: Int,
+                           timeout: TimeInterval = 20, waitForNext: () throws -> Void) throws -> [CodexStatus] {
         #if os(Windows)
         let client = try AppServerClient(executable: URL(fileURLWithPath: runtime.path),
                                          environment: CodexExecSender.subscriptionEnvironment(ProcessInfo.processInfo.environment))
@@ -174,7 +181,7 @@ public enum CodexStatusReader {
         #endif
         var out: [CodexStatus] = []
         for i in 0..<max(1, count) {
-            if i > 0 { Thread.sleep(forTimeInterval: interval) }
+            if i > 0 { try waitForNext() }
             #if os(Windows)
             // Account kind and plan must be fresh for *each* preflight reading, just like accountId
             // (which comes only from this usage snapshot; never substitute account/read.userId or email).

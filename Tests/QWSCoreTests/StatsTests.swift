@@ -299,6 +299,32 @@ final class StatsTests: XCTestCase {
         #endif
     }
 
+    func testHistorySurvivesBadUTF8AndATornTailDuringAutomaticCompaction() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoo-history-\(UUID())", isDirectory: true)
+        let store = ConfigStore(directory: dir)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try store.appendHistory(sample(now.addingTimeInterval(-60), weeklyUsed: 20, weeklyResets: now), now: now)
+        var data = try Data(contentsOf: store.historyURL)
+        data.append(contentsOf: [0xFF, 0x0A])
+        data.append(Data(repeating: 0x78, count: ConfigStore.historyCompactThreshold))
+        try data.write(to: store.historyURL)
+        XCTAssertEqual(store.loadHistory().count, 1)
+        try store.appendHistory(sample(now, weeklyUsed: 30, weeklyResets: now), now: now)
+        XCTAssertEqual(store.loadHistory().compactMap { $0.reading.weekly?.usedPercent }, [20, 30])
+        XCTAssertLessThan(try Data(contentsOf: store.historyURL).count, ConfigStore.historyCompactThreshold)
+    }
+
+    func testCompactionDoesNotReplaceWhollyUnreadableHistory() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoo-history-\(UUID())", isDirectory: true)
+        let store = ConfigStore(directory: dir)
+        try store.compactHistory()
+        for bad in [Data([0xFF, 0x0A]), Data("not-json\n".utf8)] {
+            try bad.write(to: store.historyURL)
+            XCTAssertThrowsError(try store.compactHistory())
+            XCTAssertEqual(try Data(contentsOf: store.historyURL), bad)
+        }
+    }
+
     func testHistorySkipsMalformedLinesAndCompactsOldSamples() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoo-history-\(UUID().uuidString)", isDirectory: true)
         let store = ConfigStore(directory: dir)

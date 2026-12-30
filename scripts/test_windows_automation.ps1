@@ -90,9 +90,13 @@ $now=[datetimeoffset]::Now
 $due=[datetimeoffset]::FromUnixTimeSeconds(([long][Math]::Ceiling(($now.ToUnixTimeSeconds()+75)/60.0))*60).ToLocalTime()
 $t=$due.ToString('HH:mm',[Globalization.CultureInfo]::InvariantCulture)
 $dueMs=$due.ToUnixTimeMilliseconds(); $reset=$due.ToUnixTimeSeconds()-12
+# Previous opening counted 35 seconds after its minute: both initial reads still see the old window.
+$checkRelay = [version]($v.version -split '[-+]')[0] -ge [version]'0.5.4'
+$relayReset = $due.ToUnixTimeSeconds()+35
 $workers=@(); $desktop=$null
 foreach ($mode in 'desktop','turn','queue','refuse','race','revoked','late') {
     $c=$worlds[$mode]; $c.QWS_FAKE_RESET=[string]$reset
+    if ($checkRelay -and $mode -eq 'turn') { $c.QWS_FAKE_RESET=[string]$relayReset }
     $marked=$mode -in 'turn','queue','refuse'; $marker=if ($marked) { $t } else { 'none' }
     $params=@('--open',$t,'--continue-at',$marker,'--expect-revision','0')
     $prev=Invoke-Local $c (@('plan','preview')+$params)
@@ -149,7 +153,13 @@ foreach ($mode in $worlds.Keys) {
     $op=@{desktop='exec';race='exec';turn='turn/start';queue='queue';refuse='turn/start'}[$mode]
     Check ($writes.Count -eq 1 -and $writes[0].op -ceq $op -and $writes[0].ms -ge $dueMs) "Wrong/repeated/premature dispatch: $mode"
     $when=$writes[0].ms
-    $idle=@($ev | Where-Object { $_.op -ceq 'quota:0' -and $_.ms -ge $dueMs -and $_.ms -le $when })
+    $idleFrom=$dueMs
+    if ($checkRelay -and $mode -eq 'turn') {
+        $idleFrom=$relayReset*1000
+        $old=@($ev | Where-Object { $_.op -ceq 'quota:100' -and $_.ms -ge $dueMs -and $_.ms -lt $idleFrom })
+        Check ($old.Count -ge 1 -and $when -le ($dueMs+180000)) 'Relay must observe the old window and stay within the original opening deadline.'
+    }
+    $idle=@($ev | Where-Object { $_.op -ceq 'quota:0' -and $_.ms -ge $idleFrom -and $_.ms -le $when })
     $pair=@($idle | Group-Object session | Where-Object { $_.Count -ge 2 -and ($_.Group[-1].ms-$_.Group[0].ms) -ge 25000 })
     Check ($pair.Count -gt 0) "Missing same-session idle reads spaced at least 25 real seconds: $mode"
     $post=if ($mode -in 'queue','refuse') { 'quota:0' } else { 'quota:1' }

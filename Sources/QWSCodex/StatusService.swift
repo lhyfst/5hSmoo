@@ -105,10 +105,11 @@ public enum StatusService {
                                             minWeeklyRemaining: config.safety.minWeeklyRemainingPercent)
             .filter { !$0.ok && ["pool", "short_window", "window_state", "weekly_invalid"].contains($0.id) }
             .map(\.message)
-        let input = EngineInput(now: now, plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: now),
+        var input = EngineInput(now: now, plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: now),
                                 window: window, weeklyUsedPercent: latest?.weekly?.usedPercent,
                                 ordinaryUsageAllowed: latest?.ordinaryUsageAllowed, safety: config.safety,
                                 handledTargets: handled, evidenceFailures: evidence, justWoke: state.justWoke(at: now))
+        input.wakeSleep = state.lastClosedSleep
         var action = DecisionEngine.evaluate(input)
         let block = DecisionEngine.standingBlock(input)
         // The shared gate wins over the strategy's wish when the window is not running: overview, menu, CLI and

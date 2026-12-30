@@ -95,6 +95,112 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertEqual(try store.load().revision, 1)
     }
 
+    private func storeWithInvalidBackup() throws -> ConfigStore {
+        let store = ConfigStore(directory: dir)
+        let installation = try store.installSalt()
+        var config = AppConfig()
+        config.revision = 7
+        config.automation = AutomationConsent(backgroundRequests: true, ruleVersion: AutomationConsent.currentRuleVersion)
+        config.automation.autoContinue = true
+        config.automation.autoContinueSince = Date(timeIntervalSince1970: 10)
+        config.automation.windowsOpeningInstallation = installation
+        config.automation.windowsContinuationInstallation = installation
+        config.upsertProfile(RefreshProfile(id: "active", name: "A", refreshTimes: [LocalTime(10)]), activate: true)
+        config.upsertProfile(RefreshProfile(id: "backup", name: "A", refreshTimes: [LocalTime(1)], continueAt: [LocalTime(20)]))
+        try store.write(config, to: store.configURL)
+        return store
+    }
+
+    func testInvalidBackupPermitsOnlyReductionsAndKeepsWindowsGrantsIndependent() throws {
+        let store = try storeWithInvalidBackup()
+        let original = try store.load()
+        XCTAssertTrue(original.plan.validate().isEmpty)
+        XCTAssertEqual(original.profileIssues.count, 1)
+        XCTAssertTrue(store.windowsGrants(for: original).opening)
+        XCTAssertTrue(store.windowsGrants(for: original).continuation)
+        XCTAssertThrowsError(try store.update(expectRevision: 6, by: "windows-cli") { $0.paused = true }) {
+            XCTAssertEqual($0 as? StoreError, .revisionConflict(expected: 6, actual: 7))
+        }
+        let now = Date(timeIntervalSince1970: 100)
+        let until = TemporaryPause(until: now.addingTimeInterval(100))
+        try store.update(expectRevision: 7, by: "cli", now: now) { $0.pausedUntil = until }
+        try store.update(expectRevision: 8, by: "cli", now: now) { $0.paused = true }
+        try store.update(expectRevision: 9, by: "windows-cli", now: now) {
+            $0.automation.autoContinue = false
+            $0.automation.autoContinueSince = nil
+            $0.automation.windowsContinuationInstallation = nil
+        }
+        let partial = try store.load()
+        XCTAssertTrue(store.windowsGrants(for: partial).opening)
+        XCTAssertFalse(store.windowsGrants(for: partial).continuation)
+        try store.update(expectRevision: 10, by: "windows-cli", now: now) {
+            $0.automation.backgroundRequests = false
+            $0.automation.windowsOpeningInstallation = nil
+        }
+        let saved = try ConfigStore(directory: dir).load()
+        XCTAssertFalse(store.windowsGrants(for: saved).opening)
+        XCTAssertFalse(saved.automation.backgroundRequests)
+        XCTAssertFalse(saved.automation.autoContinue)
+        XCTAssertTrue(saved.paused)
+        XCTAssertEqual(saved.pausedUntil, until)
+        XCTAssertEqual(saved.revision, 11)
+        XCTAssertEqual(saved.updatedBy, "windows-cli")
+        XCTAssertEqual(saved.profiles, original.profiles)
+        XCTAssertEqual(saved.plan, original.plan)
+        XCTAssertEqual(saved.profileIssues, original.profileIssues)
+    }
+
+    func testRevocationDoesNotNormalizeInvalidBackupOnDisk() throws {
+        let store = ConfigStore(directory: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = Data("""
+        {"revision":9,"automation":{"backgroundRequests":true,"ruleVersion":2,"extra":3},
+         "profiles":[{"id":"a","name":"A","refreshTimes":["10:00"]},
+                     {"id":"b","name":"A","refreshTimes":["15:00","10:00"],"continueAt":["20:00"],"extra":42}]}
+        """.utf8)
+        try data.write(to: store.configURL)
+        XCTAssertEqual(try store.load().profiles[1].continueAt, [], "read-time filtering must not become a repair")
+        try store.update(expectRevision: 9, by: "cli") { $0.automation.backgroundRequests = false }
+        let before = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        let after = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.configURL)) as? NSDictionary)
+        let profiles = try XCTUnwrap(before["profiles"] as? NSArray)
+        XCTAssertEqual(profiles.count, 2)
+        XCTAssertEqual(after["profiles"] as? NSArray, profiles)
+        XCTAssertEqual((after["automation"] as? NSDictionary)?["extra"] as? Int, 3)
+        let saved = try store.load()
+        XCTAssertEqual(saved.revision, 10)
+        XCTAssertFalse(saved.automation.backgroundRequests)
+        XCTAssertEqual(saved.profileIssues.count, 1)
+    }
+
+    func testInvalidBackupRejectsMixedChangesReauthorizationAndShorterPauses() throws {
+        let store = try storeWithInvalidBackup()
+        let now = Date(timeIntervalSince1970: 100)
+        try store.update(by: "cli", now: now) {
+            $0.automation.autoContinue = false
+            $0.pausedUntil = TemporaryPause(until: now.addingTimeInterval(100))
+        }
+        let before = try Data(contentsOf: store.configURL)
+        let issues = try store.load().profileIssues
+        let changes: [(inout AppConfig) -> Void] = [
+            { $0.automation.backgroundRequests = false; $0.automation.autoContinue = true },
+            { $0.automation.backgroundRequests = false; $0.automation.autoContinueHours = 72 },
+            { $0.paused = true; $0.profiles[1].continueAt = [] },
+            { $0.paused = true; $0.automation.windowsOpeningInstallation = "other" },
+            { $0.pausedUntil = nil },
+            { $0.pausedUntil = TemporaryPause(until: now.addingTimeInterval(1)) },
+            { $0.keepAwakeOnAC = true }
+        ]
+        for change in changes {
+            XCTAssertThrowsError(try store.update(expectRevision: 8, by: "cli", now: now, change)) {
+                XCTAssertEqual($0 as? StoreError, .invalidPlan(issues))
+            }
+            XCTAssertEqual(try Data(contentsOf: store.configURL), before)
+        }
+        try store.update(expectRevision: 8, by: "cli") { $0.profiles[1].name = "B" }
+        XCTAssertTrue(try store.load().profileIssues.isEmpty)
+    }
+
     func testRuntimeStateKeepsFewReadings() throws {
         let store = ConfigStore(directory: dir)
         for i in 0..<6 {

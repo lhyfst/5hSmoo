@@ -40,6 +40,17 @@ final class AnchorPolicyTests: XCTestCase {
         XCTAssertNil(AnchorPolicy.blockReason(two, now: t0.addingTimeInterval(5 * 3600), windowLength: window))
     }
 
+    func testOnlyContinuationFailuresPermanentlyOccupyTheirTarget() {
+        var ordinary = attempt(-900, .failed)
+        ordinary.targetAt = t0
+        var refused = ordinary
+        refused.reasonCode = "continue.at_opening" // Also applies to ledgers written by older builds.
+        XCTAssertFalse(ordinary.occupiesTarget)
+        XCTAssertTrue(refused.occupiesTarget)
+        XCTAssertEqual(refused.status, .failed)
+        XCTAssertNil(AnchorPolicy.blockReason(AnchorLedger(attempts: [refused]), now: t0, windowLength: window))
+    }
+
     func testLedgerTrimsAndUpdates() {
         var ledger = AnchorLedger()
         for i in 0..<(AnchorLedger.keep + 5) { ledger.append(attempt(Double(i), .confirmed)) }

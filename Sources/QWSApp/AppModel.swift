@@ -96,15 +96,18 @@ final class AppModel: ObservableObject {
     }
 
     /// Config/plan may have been changed by the CLI; re-derive without a network read.
-    func reloadCached() {
+    @discardableResult
+    func reloadCached() -> AppConfig? {
+        defer { syncIdleSleep() }
         do {
             let s = try StatusService.snapshot(store: store, live: false, clientVersion: Self.version)
             snapshot = s
             updateActivity(s.config)
+            return s.config
         } catch {
             lastError = "\(error)"
+            return nil
         }
-        syncIdleSleep()
     }
 
     // MARK: - Scheduling
@@ -127,10 +130,10 @@ final class AppModel: ObservableObject {
     /// Auto-continue switch. Turning it off (or pausing) cancels everything not yet sent; already accepted turns
     /// keep running in their conversation.
     func setAutoContinue(_ on: Bool) {
-        apply {
+        guard apply({
             if on && !$0.automation.autoContinue { $0.automation.autoContinueSince = Date() }
             $0.automation.autoContinue = on
-        }
+        }) else { return }
         store.log("config", on ? "continue.on" : "continue.off", on ? "开启额度恢复后自动继续" : "关闭额度恢复后自动继续")
     }
 
@@ -179,13 +182,14 @@ final class AppModel: ObservableObject {
 
     /// Turning automatic opening on accepts the current machine rule: this Mac's plan, using whichever eligible
     /// personal Plus login Codex currently has (no long-term account binding, launch scope 12-26).
-    func setAutomation(_ on: Bool) {
-        apply {
+    func setAutomation(_ on: Bool, clearPause: Bool = false) {
+        guard apply({
             $0.automation.backgroundRequests = on
             // Switching on means "run my plan" (review 12-26: on + no strategy only observed, but looked green).
             if on && $0.strategy == nil { $0.strategy = StrategySelection(id: "targets") }
             if on { $0.automation.ruleVersion = AutomationConsent.currentRuleVersion }
-        }
+            if on && clearPause { $0.paused = false }
+        }) else { return }
         store.log("config", on ? "automation.on" : "automation.off", on ? "开启自动开窗" : "关闭自动开窗")
         if on { refresh() }
     }
@@ -199,8 +203,7 @@ final class AppModel: ObservableObject {
     }
 
     func setAutomationSwitch(_ on: Bool) {
-        if on, snapshot?.config.paused == true { setPaused(false) }
-        setAutomation(on)
+        setAutomation(on, clearPause: snapshot?.config.paused == true)
     }
 
     /// "Pause for today": until the next midnight in the plan's time zone. Indefinite pause still wins.
@@ -208,18 +211,18 @@ final class AppModel: ObservableObject {
         let cal = (snapshot?.config.plan ?? Plan()).calendar()
         let midnight = cal.startOfDay(for: Date()).addingTimeInterval(86_400)
         let next = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date())) ?? midnight
-        apply { $0.pausedUntil = TemporaryPause(until: next) }
+        guard apply({ $0.pausedUntil = TemporaryPause(until: next) }) else { return }
         store.log("config", "pause.today", "今天暂停至 \(UIText.time(next, cal))")
     }
 
     func resumeFromTodayPause() {
-        apply { $0.pausedUntil = nil }
+        guard apply({ $0.pausedUntil = nil }) else { return }
         store.log("config", "pause.today_cleared", "取消今天暂停")
         refresh()
     }
 
     func setNotifications(_ on: Bool) {
-        apply { $0.automation.notifications = on }
+        guard apply({ $0.automation.notifications = on }) else { return }
         if on { Notifier.requestAuthorization() }
     }
 
@@ -256,14 +259,14 @@ final class AppModel: ObservableObject {
     /// First-run setup: one profile, then everything runs by itself.
     /// `enableAutomation == false` is "仅查看": the plan is saved, nothing is ever sent until switched on.
     func completeOnboarding(profile: RefreshProfile, enableAutomation: Bool, launchAtLogin: Bool, notifications: Bool) {
-        apply {
+        guard apply({
             $0.upsertProfile(profile, activate: true)
             if $0.strategy == nil { $0.strategy = StrategySelection(id: "targets") }
             $0.automation.backgroundRequests = enableAutomation
             $0.automation.notifications = notifications
             if enableAutomation { $0.automation.ruleVersion = AutomationConsent.currentRuleVersion }
             $0.onboardedAt = Date()
-        }
+        }) else { return }
         if notifications { Notifier.requestAuthorization() }
         setLaunchAtLogin(launchAtLogin)
         refresh()
@@ -273,10 +276,8 @@ final class AppModel: ObservableObject {
     private func migrateIfNeeded() {
         guard let config = try? store.load(), config.profiles.isEmpty, !config.effectiveProfiles.isEmpty else { return }
         var changed = false
-        _ = try? store.update(expectRevision: config.revision, by: "app-migration") { changed = $0.migrateToProfilesIfNeeded() }
-        if changed {
+        if apply(expectRevision: config.revision, by: "app-migration", { changed = $0.migrateToProfilesIfNeeded() }), changed {
             store.log("config", "profile.migrated", "旧的按星期计划已迁移为每天相同的方案「\(activeProfile?.name ?? "我的方案")」")
-            reloadCached()
         }
     }
 
@@ -318,13 +319,21 @@ final class AppModel: ObservableObject {
         } catch {
             return .failed("\(error)")
         }
-        reloadCached()
-        store.log("config", "profile.saved", "方案「\(edited.name)」：工作 \(edited.workBlocks.map(\.description).joined(separator: ",")) 刷新 \(edited.refreshTimes.map(\.description).joined(separator: ","))")
+        guard reloadAfterSaving(saved) else {
+            return .failed(lastError ?? tr("无法确认已保存的方案。", "Could not verify the saved plan."))
+        }
+        store.log("config", "profile.saved", "方案「\(activeProfile?.name ?? edited.name)」：工作 \(edited.workBlocks.map(\.description).joined(separator: ",")) 刷新 \(edited.refreshTimes.map(\.description).joined(separator: ","))")
         return .saved(Date(), revision: saved.revision)
     }
 
+    private struct MissingProfile: Error, CustomStringConvertible {
+        var description: String { tr("方案已删除，请检查最新内容。", "The plan was deleted. Please check the latest values.") }
+    }
+
     func activateProfile(id: String) {
-        apply { _ = $0.selectProfileOrTemplate(id: id) }
+        guard apply({
+            guard $0.selectProfileOrTemplate(id: id) else { throw MissingProfile() }
+        }) else { return }
         store.log("config", "profile.activated", "切换到方案「\(activeProfile?.name ?? id)」")
     }
 
@@ -338,13 +347,12 @@ final class AppModel: ObservableObject {
 
     func renameProfile(id: String, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, var p = profiles.first(where: { $0.id == id }) else { return }
-        if profiles.contains(where: { $0.id != id && $0.name == trimmed }) {
-            lastError = tr("已有名为「\(trimmed)」的方案", "A plan named “\(trimmed)” already exists")
-            return
+        guard !trimmed.isEmpty else { return }
+        // Never upsert a snapshot: another writer may have removed the plan or revoked its marks.
+        apply { config in
+            guard let i = config.profiles.firstIndex(where: { $0.id == id }) else { throw MissingProfile() }
+            config.profiles[i].name = trimmed
         }
-        p.name = trimmed
-        apply { $0.upsertProfile(p) }
     }
 
     func deleteProfile(id: String) { apply { $0.removeProfile(id: id) } }
@@ -364,13 +372,28 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func apply(_ mutate: (inout AppConfig) -> Void) {
-        do {
-            try store.update(by: "app") { mutate(&$0) }
-        } catch {
-            lastError = "\(error)"
+    /// Only report a successful change once the UI has read back the committed revision.
+    private func reloadAfterSaving(_ saved: AppConfig) -> Bool {
+        guard let current = reloadCached() else { return false }
+        guard current.revision == saved.revision else {
+            lastError = tr("设置已更改，请检查最新内容。", "Settings changed. Please check the latest values.")
+            return false
         }
-        reloadCached()
+        lastError = nil
+        return true
+    }
+
+    @discardableResult
+    private func apply(expectRevision: Int? = nil, by actor: String = "app",
+                       _ mutate: (inout AppConfig) throws -> Void) -> Bool {
+        do {
+            let saved = try store.update(expectRevision: expectRevision, by: actor, mutate)
+            return reloadAfterSaving(saved)
+        } catch {
+            reloadCached()
+            lastError = "\(error)"
+            return false
+        }
     }
 
     func setKeepAwakeOnAC(_ on: Bool) {
@@ -512,12 +535,7 @@ final class AppModel: ObservableObject {
     }
 
     func setPaused(_ paused: Bool) {
-        do {
-            try store.update(by: "app") { $0.paused = paused }
-        } catch {
-            lastError = "\(error)"
-        }
-        reloadCached()
+        apply { $0.paused = paused }
     }
 
     // MARK: - Power events

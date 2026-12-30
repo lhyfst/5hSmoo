@@ -46,6 +46,25 @@ final class WakeReplanTests: XCTestCase {
 }
 
 extension WakeReplanTests {
+    func testWakeRequiresAnUnservedOpeningInsideTheSleepInterval() throws {
+        let p = plan(["09:00-13:00", "14:00-18:00", "19:00-24:00"], [11, 16, 21])
+        let s = try StrategyRegistry.make("targets")
+        let now = at(7, 30)
+        let idle = ShortWindowView(phase: .unanchored, confirmed: true, observedAt: now, evidence: "test")
+        var input = EngineInput(now: now, plan: p, strategy: s, paused: false, window: idle, justWoke: true)
+        input.wakeSleep = SleepWindow(start: at(7), end: now)
+        XCTAssertEqual(DecisionEngine.evaluate(input).plannedAnchor, at(11), "the 06:00 opening predates this nap")
+        input.wakeSleep = SleepWindow(start: at(5), end: now)
+        XCTAssertEqual(DecisionEngine.evaluate(input).reason.target, at(11))
+        XCTAssertEqual(DecisionEngine.evaluate(input).reason.code, "wake.open_now")
+        input.handledTargets = [at(11)]
+        XCTAssertEqual(DecisionEngine.evaluate(input).plannedAnchor, at(11), "never borrow the next target")
+        input.handledTargets = []
+        input.requiredTarget = at(16)
+        XCTAssertEqual(DecisionEngine.evaluate(input).plannedAnchor, at(11))
+        XCTAssertNil(WakeReplan.evaluate(plan: plan(["08:00-12:00"], [1]), strategy: s, now: at(5, 15), windowIdle: true))
+    }
+
     func testEngineOpensOnWakeOnlyRightAfterWaking() throws {
         let p = plan(["09:00-13:00", "14:00-18:00", "19:00-24:00"], [11, 16, 21])
         let s = try StrategyRegistry.make("targets")

@@ -2,6 +2,17 @@ import XCTest
 @testable import QWSCore
 
 final class EventLogTests: XCTestCase {
+    func testAutomaticCompactionKeepsEventsOnBothSidesOfDamagedBytes() throws {
+        let store = ConfigStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("smoo-log-\(UUID())"))
+        store.log("test", "before", "first")
+        var raw = try Data(contentsOf: store.eventsURL)
+        raw.append(Data(repeating: 0xFF, count: ConfigStore.eventsCompactBytes))
+        try raw.write(to: store.eventsURL)
+        store.log("test", "after", "second")
+        XCTAssertEqual(store.loadEvents().map(\.code), ["before", "after"])
+        XCTAssertLessThan(try Data(contentsOf: store.eventsURL).count, ConfigStore.eventsCompactBytes)
+    }
+
     func testAppendLoadFilterAndPermissions() throws {
         let store = ConfigStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("smoo-log-\(UUID().uuidString)"))
         XCTAssertTrue(store.loadEvents().isEmpty)

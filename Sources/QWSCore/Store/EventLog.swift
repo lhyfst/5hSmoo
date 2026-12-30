@@ -25,18 +25,11 @@ extension ConfigStore {
     /// Best effort; logging never breaks the app.
     public func log(_ kind: String, _ code: String, _ message: String, at time: Date = Date()) {
         try? withLock {
-            var line = try ConfigStore.historyEncoder.encode(EventRecord(time: time, kind: kind, code: code, message: message))
-            line.append(0x0A)
-            if !FileManager.default.fileExists(atPath: eventsURL.path) {
-                try StoreFiles.createEmptyFile(at: eventsURL)
-            }
-            let handle = try FileHandle(forWritingTo: eventsURL)
-            try handle.seekToEnd()
-            try handle.write(contentsOf: line)
-            try handle.close()
+            let line = try ConfigStore.historyEncoder.encode(EventRecord(time: time, kind: kind, code: code, message: message))
+            try StoreFiles.appendLine(line, to: eventsURL)
             let size = (try? FileManager.default.attributesOfItem(atPath: eventsURL.path)[.size] as? NSNumber)?.intValue ?? 0
             if size > ConfigStore.eventsCompactBytes {
-                let kept = loadEvents().suffix(ConfigStore.eventsKeep)
+                let kept = try StoreFiles.readLines(EventRecord.self, from: eventsURL).suffix(ConfigStore.eventsKeep)
                 var data = Data()
                 for e in kept { data.append(try ConfigStore.historyEncoder.encode(e)); data.append(0x0A) }
                 try StoreFiles.writeAtomically(data, to: eventsURL)
@@ -46,11 +39,7 @@ extension ConfigStore {
 
     /// Oldest first; malformed lines skipped.
     public func loadEvents(limit: Int? = nil) -> [EventRecord] {
-        guard let text = try? String(contentsOf: eventsURL, encoding: .utf8) else { return [] }
-        let all = text.split(separator: "\n").compactMap { line -> EventRecord? in
-            guard let data = line.data(using: .utf8) else { return nil }
-            return try? ConfigStore.decoder.decode(EventRecord.self, from: data)
-        }
+        guard let all = try? StoreFiles.readLines(EventRecord.self, from: eventsURL) else { return [] }
         if let limit { return Array(all.suffix(limit)) }
         return all
     }

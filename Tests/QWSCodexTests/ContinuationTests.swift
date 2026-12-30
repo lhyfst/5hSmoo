@@ -86,6 +86,35 @@ final class ContinuationTests: XCTestCase {
                               now: { w.now }, sleep: { w.advance($0) }).run(trigger: trigger, dryRun: dryRun)
     }
 
+    func testUnrelatedWakeCannotConsumeTonightsMarkedOpening() throws {
+        try store.update(by: "test") {
+            $0.upsertProfile(RefreshProfile(name: "Evening", workBlocks: [FocusBlock(start: LocalTime(8), end: LocalTime(12))],
+                                            refreshTimes: [LocalTime(1)], continueAt: [LocalTime(20)]), activate: true)
+        }
+        world.now = at(5, 15, day: 5)
+        _ = try store.updateState {
+            $0.beginSleep(at: self.at(5, 5, day: 5))
+            $0.endSleep(at: self.world.now)
+        }
+        let gateway = FakeGateway([])
+        XCTAssertNil(dispatch(gateway).attempt)
+        XCTAssertTrue(try store.loadAnchorLedgerChecked().attempts.isEmpty)
+        XCTAssertEqual(sender.sends, 0)
+        XCTAssertTrue(gateway.started.isEmpty)
+
+        let stop = at(17, day: 5)
+        try store.appendHistory(HistorySample(reading: QuotaReading(readAt: stop,
+            short: WindowReading(usedPercent: 100, windowMinutes: 300, resetsAt: at(19, day: 5)),
+            weekly: WindowReading(usedPercent: 40, windowMinutes: 10_080, resetsAt: at(0, day: 9)),
+            ordinaryUsageAllowed: true, limitReached: true, planType: "plus", accountType: "chatgpt",
+            accountTag: "acct", pool: "codex"), strategy: nil, paused: false))
+        gateway.threads = [interrupted("evening", at: stop)]
+        world.now = at(20, day: 5)
+        XCTAssertEqual(dispatch(gateway).attempt?.targetAt, at(1, day: 6))
+        XCTAssertEqual(gateway.started.map(\.0), ["evening"])
+        XCTAssertEqual(sender.sends, 0)
+    }
+
     func testNightEndAndRecoveryDoNotConsumeTheMarkedMorningOpening() throws {
         let g = FakeGateway([interrupted("a", at: at(2, 0, day: 5)), interrupted("b", at: at(1, 58, day: 5))])
         for h in [0, 2, 3] { // midnight, bare end, late actual recovery
@@ -221,13 +250,25 @@ final class ContinuationTests: XCTestCase {
     func testRefusalUsesOpeningBackoffWithoutStackingATinyRequest() throws {
         let g = FakeGateway([interrupted("a", at: at(2, 0, day: 5))])
         g.startError = AppServerError.rpc(code: "-32600", message: "")
-        XCTAssertEqual(dispatch(g).attempt?.status, .failed)
+        let rejected = try XCTUnwrap(dispatch(g).attempt)
+        XCTAssertEqual(rejected.status, .failed)
+        XCTAssertNotNil(rejected.verifiedAt)
+        XCTAssertGreaterThan(try XCTUnwrap(store.loadHistory().last?.reading.readAt), rejected.startedAt)
         let ledger = store.loadContinuationLedger()
         XCTAssertEqual(ledger.lastRun?.skipped.map(\.code), ["continue.refused"])
         XCTAssertEqual(ledger.records.first?.note, "refused:-32600")
         XCTAssertTrue(ledger.processedRecoveries.isEmpty)
         XCTAssertNil(dispatch(g).attempt)
         XCTAssertEqual(sender.sends, 0)
+        XCTAssertEqual(store.loadContinuationLedger().records.count, 1)
+        // Reopen the store after the ten-minute backoff. The old target is still within flexible tolerance.
+        store = ConfigStore(directory: dir)
+        world.now = at(6, 15, day: 5)
+        XCTAssertEqual(try store.loadAnchorLedgerChecked().handledTargets(for: "acct"), [at(11, day: 5)])
+        XCTAssertTrue(try store.loadAnchorLedgerChecked().handledTargets(for: "other").isEmpty)
+        XCTAssertNil(dispatch(g).attempt)
+        XCTAssertEqual(sender.sends, 0, "a refused continuation must not become a late tiny request")
+        XCTAssertEqual(store.loadAnchorLedger().attempts.count, 1)
         XCTAssertEqual(store.loadContinuationLedger().records.count, 1)
         g.startError = nil
         world.now = at(11, day: 5)
@@ -269,9 +310,16 @@ final class ContinuationTests: XCTestCase {
         var checks = 0
         g.onRecheck = { candidate in
             checks += 1
-            if checks > 1 { candidate.lastTurnId = "user-finished"; candidate.lastTurnStatus = "completed" }
+            if checks > 1 {
+                candidate.lastTurnId = "user-finished"
+                candidate.lastTurnStatus = "completed"
+                self.world.anchoredAt = self.world.now
+                self.world.used = 1
+            }
         }
-        dispatch(g)
+        let attempt = try XCTUnwrap(dispatch(g).attempt)
+        XCTAssertEqual(attempt.status, .failed, "the user's own window is not a confirmed app opening")
+        XCTAssertTrue(attempt.occupiesTarget)
         XCTAssertTrue(g.started.isEmpty)
         XCTAssertEqual(sender.sends, 0)
         XCTAssertEqual(store.loadContinuationLedger().lastRun?.skipped.map(\.code), ["continue.cancelled"])

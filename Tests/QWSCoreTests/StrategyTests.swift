@@ -100,6 +100,18 @@ final class StrategyTests: XCTestCase {
                                             weeklyUsedPercent: weekly, ordinaryUsageAllowed: allowed))
     }
 
+    func testInvalidInactivePlanStopsAutomaticDispatchUntilRepaired() {
+        var config = AppConfig()
+        config.strategy = StrategySelection(id: "targets")
+        config.automation.backgroundRequests = true
+        config.automation.ruleVersion = AutomationConsent.currentRuleVersion
+        config.upsertProfile(.standardDay(id: "active", name: "Day"), activate: true)
+        config.upsertProfile(.standardDay(id: "other", name: "Day"))
+        XCTAssertEqual(SendGate.ruleBlock(config: config, now: at(5), ledgerCorrupt: false)?.code, "engine.plan_invalid")
+        config.profiles[1].name = "Other"
+        XCTAssertNil(SendGate.ruleBlock(config: config, now: at(5), ledgerCorrupt: false))
+    }
+
     func testEngineGates() throws {
         let now = at(5)
         let targets = try StrategyRegistry.make("targets")

@@ -391,8 +391,9 @@ public final class ConfigStore: @unchecked Sendable {
         return d
     }()
 
-    public func load() throws -> AppConfig {
-        guard FileManager.default.fileExists(atPath: configURL.path) else { return AppConfig() }
+    public func load() throws -> AppConfig { try readConfig().config }
+
+    private func readConfig() throws -> (config: AppConfig, data: Data?) {
         do {
             let data = try Data(contentsOf: configURL)
             let config = try ConfigStore.decoder.decode(AppConfig.self, from: data)
@@ -400,9 +401,59 @@ public final class ConfigStore: @unchecked Sendable {
             var synced = config
             // The engine plan always follows the active profile, even if the stored copy is older.
             if !synced.profiles.isEmpty { synced.syncPlanFromActiveProfile() }
-            return synced
+            return (synced, data)
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return (AppConfig(), nil)
         } catch let e as StoreError {
             throw e
+        } catch {
+            throw StoreError.io("\(configURL.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    /// An invalid plan must never trap the user in automation. Build the only permitted changes from
+    /// the locked original, so neither an unrelated edit nor a new field can ride along with a revocation.
+    private func onlyRestrictsAutomation(_ config: AppConfig, from original: AppConfig, now: Date) -> Bool {
+        var allowed = original
+        if !config.automation.backgroundRequests {
+            allowed.automation.backgroundRequests = false
+            if config.automation.windowsOpeningInstallation == nil { allowed.automation.windowsOpeningInstallation = nil }
+        }
+        if !config.automation.autoContinue {
+            allowed.automation.autoContinue = false
+            if config.automation.autoContinueSince == nil { allowed.automation.autoContinueSince = nil }
+            if config.automation.windowsContinuationInstallation == nil { allowed.automation.windowsContinuationInstallation = nil }
+        }
+        if config.paused { allowed.paused = true }
+        if let pause = config.pausedUntil, pause.until > now, pause.until > (original.pausedUntil?.until ?? now) {
+            allowed.pausedUntil = pause
+        }
+        return config != original && config == allowed
+    }
+
+    /// Decoding synchronizes the active plan and normalizes marks. A stop operation is not a repair:
+    /// preserve the original, potentially malformed schedules and any unrecognized fields on disk.
+    private func writeRestriction(_ config: AppConfig, from original: AppConfig, data: Data) throws {
+        do {
+            guard var raw = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let saved = try JSONSerialization.jsonObject(with: Self.encoder.encode(config)) as? [String: Any] else {
+                throw StoreError.corrupt(configURL.lastPathComponent)
+            }
+            for key in ["revision", "updatedAt", "updatedBy"] { raw[key] = saved[key] }
+            if config.paused != original.paused { raw["paused"] = saved["paused"] }
+            if config.pausedUntil != original.pausedUntil { raw["pausedUntil"] = saved["pausedUntil"] }
+            if config.automation != original.automation {
+                var grants = raw["automation"] as? [String: Any] ?? [:]
+                let before = original.automation, after = config.automation
+                if before.backgroundRequests != after.backgroundRequests { grants["backgroundRequests"] = false }
+                if before.autoContinue != after.autoContinue { grants["autoContinue"] = false }
+                if before.autoContinueSince != after.autoContinueSince { grants["autoContinueSince"] = nil }
+                if before.windowsOpeningInstallation != after.windowsOpeningInstallation { grants["windowsOpeningInstallation"] = nil }
+                if before.windowsContinuationInstallation != after.windowsContinuationInstallation { grants["windowsContinuationInstallation"] = nil }
+                raw["automation"] = grants
+            }
+            let output = try JSONSerialization.data(withJSONObject: raw, options: [.prettyPrinted, .sortedKeys])
+            try StoreFiles.writeAtomically(output, to: configURL)
         } catch {
             throw StoreError.io("\(configURL.lastPathComponent): \(error.localizedDescription)")
         }
@@ -413,17 +464,25 @@ public final class ConfigStore: @unchecked Sendable {
     public func update(expectRevision: Int? = nil, by actor: String, now: Date = Date(),
                        _ mutate: (inout AppConfig) throws -> Void) throws -> AppConfig {
         try withLock {
-            var config = try load()
-            if let expected = expectRevision, expected != config.revision {
-                throw StoreError.revisionConflict(expected: expected, actual: config.revision)
+            let (original, data) = try readConfig()
+            if let expected = expectRevision, expected != original.revision {
+                throw StoreError.revisionConflict(expected: expected, actual: original.revision)
             }
+            guard original.revision < Int.max else { throw StoreError.corrupt(configURL.lastPathComponent) }
+            var config = original
             try mutate(&config)
             let issues = config.plan.validate() + config.profileIssues
-            if !issues.isEmpty { throw StoreError.invalidPlan(issues) }
-            config.revision += 1
+            if !issues.isEmpty && !onlyRestrictsAutomation(config, from: original, now: now) {
+                throw StoreError.invalidPlan(issues)
+            }
+            config.revision = original.revision + 1
             config.updatedAt = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
             config.updatedBy = actor
-            try write(config, to: configURL)
+            if !issues.isEmpty, let data {
+                try writeRestriction(config, from: original, data: data)
+            } else {
+                try write(config, to: configURL)
+            }
             return config
         }
     }
@@ -487,15 +546,7 @@ public final class ConfigStore: @unchecked Sendable {
         try withLock {
             try ensureDirectory()
             let line = try ConfigStore.historyEncoder.encode(sample)
-            if !FileManager.default.fileExists(atPath: historyURL.path) {
-                try StoreFiles.createEmptyFile(at: historyURL)
-            }
-            var data = line
-            data.append(0x0A)
-            let handle = try FileHandle(forWritingTo: historyURL)
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-            try handle.close()
+            try StoreFiles.appendLine(line, to: historyURL)
             let size = (try? FileManager.default.attributesOfItem(atPath: historyURL.path)[.size] as? NSNumber)?.intValue ?? 0
             if size > ConfigStore.historyCompactThreshold {
                 try compactHistoryUnlocked(now: now)
@@ -505,14 +556,11 @@ public final class ConfigStore: @unchecked Sendable {
 
     /// All readable samples, oldest first. Malformed lines are skipped.
     public func loadHistory() -> [HistorySample] {
-        guard let text = try? String(contentsOf: historyURL, encoding: .utf8) else { return [] }
-        var out: [HistorySample] = []
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard let data = line.data(using: .utf8),
-                  let sample = try? ConfigStore.decoder.decode(HistorySample.self, from: data) else { continue }
-            out.append(sample)
-        }
-        return out.sorted { $0.reading.readAt < $1.reading.readAt }
+        (try? readHistoryChecked()) ?? []
+    }
+
+    private func readHistoryChecked() throws -> [HistorySample] {
+        try StoreFiles.readLines(HistorySample.self, from: historyURL).sorted { $0.reading.readAt < $1.reading.readAt }
     }
 
     public static let historyRetentionDays = 120
@@ -525,7 +573,7 @@ public final class ConfigStore: @unchecked Sendable {
 
     private func compactHistoryUnlocked(now: Date, keepDays: Int = ConfigStore.historyRetentionDays) throws {
         let cutoff = now.addingTimeInterval(-Double(keepDays) * 86_400)
-        let kept = loadHistory().filter { $0.reading.readAt >= cutoff }
+        let kept = try readHistoryChecked().filter { $0.reading.readAt >= cutoff }
         var data = Data()
         for sample in kept {
             data.append(try ConfigStore.historyEncoder.encode(sample))

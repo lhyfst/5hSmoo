@@ -5,6 +5,16 @@ import QWSCore
 public protocol QuotaReader: Sendable {
     /// `count` reads, `interval` seconds apart.
     func read(count: Int, interval: TimeInterval) throws -> [CodexStatus]
+    /// A single session, with an interruptible wait supplied by the scheduled executor.
+    func readPair(waitForSecond: () throws -> Void) throws -> [CodexStatus]
+}
+
+public extension QuotaReader {
+    func readPair(waitForSecond: () throws -> Void) throws -> [CodexStatus] {
+        let first = try read(count: 1, interval: 0)
+        try waitForSecond()
+        return first + (try read(count: 1, interval: 0))
+    }
 }
 
 public struct LiveQuotaReader: QuotaReader {
@@ -20,6 +30,10 @@ public struct LiveQuotaReader: QuotaReader {
 
     public func read(count: Int, interval: TimeInterval) throws -> [CodexStatus] {
         try CodexStatusReader.readSeries(runtime: runtime, salt: salt, clientVersion: clientVersion, count: count, interval: interval)
+    }
+
+    public func readPair(waitForSecond: () throws -> Void) throws -> [CodexStatus] {
+        try CodexStatusReader.readSeries(runtime: runtime, salt: salt, clientVersion: clientVersion, count: 2, waitForNext: waitForSecond)
     }
 }
 
@@ -150,6 +164,55 @@ public final class AnchorExecutor: @unchecked Sendable {
         return result
     }
 
+    /// Only an observed Windows opening can wait for the previous window. Its first pair must
+    /// show one fixed reset, or straddle that reset. Neither read counts as proof of idle.
+    private func pendingReset(_ pair: [CodexStatus], target: Date, config: AppConfig, ledger: AnchorLedger) -> Date? {
+        guard pair.count == 2 else { return nil }
+        let first = pair[0].reading, last = pair[1].reading
+        let opening = target.addingTimeInterval(-TimeInterval(RefreshProfile.windowMinutes * 60))
+        guard let tag = first.accountTag, last.accountTag == tag,
+              first.readAt >= opening, first.readAt < last.readAt, last.readAt <= now(),
+              let reset = first.short?.resetsAt, reset > first.readAt,
+              reset.timeIntervalSince(opening) <= TargetTimesStrategy.onTimeGrace,
+              last.readAt < reset ? last.short?.resetsAt == reset : WindowClassifier.classify(latest: last).phase == .unanchored else { return nil }
+        for status in pair {
+            let r = status.reading
+            guard SendGate.supportedPlans.contains(r.planType?.lowercased() ?? ""),
+                  let short = r.short, (0...100).contains(short.usedPercent),
+                  let weekly = r.weekly, (0...100).contains(weekly.usedPercent) else { return nil }
+            // A known exhausted short window may deny usage until reset. Both fresh reads
+            // below must independently grant it again before either dispatch path can run.
+            for check in QuotaEvidence.checks(reading: r, accountType: status.account.type, now: r.readAt,
+                                              minWeeklyRemaining: config.safety.minWeeklyRemainingPercent) where !check.ok {
+                guard check.id == "usage_allowed", r.ordinaryUsageAllowed == false,
+                      short.usedPercent == 100, short.resetsAt == reset else { return nil }
+            }
+        }
+        // Use every attempt, even a failed one; this is a recheck before a first dispatch, never a retry.
+        let earliestSend = max(now(), reset).addingTimeInterval(timing.confirmInterval)
+        let context = StrategyContext(now: earliestSend, plan: config.plan, weeklyUsedPercent: last.weekly?.usedPercent,
+                                      handledTargets: ledger.attempts(for: tag).compactMap(\.targetAt), requiredTarget: target)
+        guard AnchorPolicy.blockReason(ledger, now: now(), windowLength: context.windowLength, accountTag: tag) == nil,
+              let s = config.strategy, let strategy = try? StrategyRegistry.make(s.id, s.parameters),
+              case .anchorNow(let decision) = strategy.decide(context), decision.target == target,
+              decision.code == "targets.anchor_on_time" else { return nil }
+        return reset
+    }
+
+    /// Poll the tray's existing host/grant check while waiting. Bound even a stalled or jumping wall clock.
+    private func waitForRead(until date: Date, deadline: Date, authorized: (Bool) -> Bool) -> Bool {
+        for _ in 0...Int(TargetTimesStrategy.onTimeGrace) {
+            guard authorized(false) else { return false }
+            let start = now()
+            guard start <= deadline else { return false }
+            if start >= date { return true }
+            sleep(min(1, date.timeIntervalSince(start)))
+            let elapsed = now().timeIntervalSince(start)
+            guard elapsed > 0, elapsed <= 10 else { return false }
+        }
+        return false
+    }
+
     private func runOnce(trigger: AnchorTrigger, dryRun: Bool, expectedTarget: Date?,
                          authorized: @escaping @Sendable (Bool) -> Bool) -> AnchorRunResult {
         let revoked = Reason("executor.authorization_changed", tr("授权或托盘状态已改变，本次不发送", "Authorization or scheduler lifetime changed; nothing sent"))
@@ -189,13 +252,39 @@ public final class AnchorExecutor: @unchecked Sendable {
 
         // 1. Two pre-send reads.
         var preflight = AnchorPreflight(command: sender.commandLine)
-        let pre: [CodexStatus]
+        var pre: [CodexStatus]
         do {
             pre = try reader.read(count: 2, interval: timing.confirmInterval)
+            record(pre, config: config)
+            if trigger == .scheduled, !dryRun, let expectedTarget,
+               let reset = pendingReset(pre, target: expectedTarget, config: config, ledger: ledger) {
+                let tag = pre[0].reading.accountTag
+                let deadline = expectedTarget.addingTimeInterval(-windowLength + TargetTimesStrategy.onTimeGrace)
+                // Replace the pair exactly once, in one fresh session, before reserving anything.
+                let latestStart = deadline.addingTimeInterval(-timing.confirmInterval)
+                guard waitForRead(until: reset, deadline: latestStart, authorized: authorized),
+                      let live = try? store.load(), live.dispatchSignature == config.dispatchSignature else { return .skipped(revoked, nil) }
+                do {
+                    pre = try reader.readPair {
+                        let due = now().addingTimeInterval(timing.confirmInterval)
+                        guard due <= deadline, waitForRead(until: due, deadline: deadline, authorized: authorized) else {
+                            throw CancellationError()
+                        }
+                    }
+                } catch is CancellationError { return .skipped(revoked, nil) }
+                guard pre.count == 2, pre[0].reading.readAt >= reset, pre[1].reading.readAt <= now(),
+                      pre[1].reading.readAt.timeIntervalSince(pre[0].reading.readAt) >= timing.confirmInterval else {
+                    return .skipped(Reason("executor.read_failed", tr("没有新读数", "No fresh reading")), nil)
+                }
+                record(pre, config: config)
+                guard pre.allSatisfy({ $0.reading.accountTag == tag }) else {
+                    return .skipped(Reason("preflight.same_account", tr("复核期间账号已变化", "Account changed during recheck")), nil)
+                }
+                guard authorized(false), (try? store.loadAnchorLedgerChecked()) == ledger else { return .skipped(revoked, nil) }
+            }
         } catch {
             return .skipped(Reason("executor.read_failed", tr("读取额度失败（\(AppServerError.code(of: error))）", "Reading the quota failed (\(AppServerError.code(of: error)))")), nil)
         }
-        record(pre, config: config)
         guard let latest = pre.last else { return .skipped(Reason("executor.read_failed", tr("没有读数", "No reading")), nil) }
         let previous = pre.count > 1 ? pre[pre.count - 2].reading : nil
         let view = WindowClassifier.classify(latest: latest.reading, previous: previous)
@@ -284,10 +373,12 @@ public final class AnchorExecutor: @unchecked Sendable {
         var target: Date?
         if trigger == .scheduled {
             let strategy = try? config.strategy.map { try StrategyRegistry.make($0.id, $0.parameters) }
-            var input = EngineInput(now: now(), plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: now()),
+            let state = store.loadState(), decisionTime = now()
+            var input = EngineInput(now: decisionTime, plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: decisionTime),
                                     window: view, weeklyUsedPercent: latest.reading.weekly?.usedPercent,
                                     ordinaryUsageAllowed: latest.reading.ordinaryUsageAllowed, safety: config.safety,
-                                    handledTargets: ledger.handledTargets(for: currentTag), justWoke: store.loadState().justWoke(at: now()))
+                                    handledTargets: ledger.handledTargets(for: currentTag), justWoke: state.justWoke(at: decisionTime))
+            input.wakeSleep = state.lastClosedSleep
             input.requiredTarget = expectedTarget
             let action = DecisionEngine.evaluate(input)
             preflight.decision = action.reason
@@ -312,7 +403,7 @@ public final class AnchorExecutor: @unchecked Sendable {
         // Re-read the configuration right before sending and give up on any change (review 12-26, P0).
         if let current = try? store.load() {
             // Any change that affects dispatch cancels; display-only changes (language) do not (review 12-26 v3).
-            if trigger == .scheduled && current.revision != config.revision && current.dispatchSignature != config.dispatchSignature {
+            if trigger == .scheduled && current.dispatchSignature != config.dispatchSignature {
                 return .skipped(Reason("executor.config_changed", tr("检查期间设置有变化（暂停、关闭或换方案），本次不发送，按新设置重新安排", "Settings changed during the checks (pause, off or another plan); not sent, re-planning with the new settings")), preflight)
             }
             if current.isPaused(at: now()) && !config.isPaused(at: now()) {
@@ -333,7 +424,6 @@ public final class AnchorExecutor: @unchecked Sendable {
         // Both payloads share this reservation, executor lock and read-back. A crash between writing the opening
         // ledger and writing/sending a continuation cannot cause a second request for this target on restart.
         var continuationResult: SendResult?
-        var continuationOccupies = false
         if trigger == .scheduled, let opening = ContinuationRunner.markedOpening(config: config, decision: preflight.decision) {
             guard now() >= opening else {
                 return .skipped(Reason("continue.before_opening", tr("尚未到标记的开窗时点", "The marked opening is not due yet")), preflight)
@@ -346,12 +436,12 @@ public final class AnchorExecutor: @unchecked Sendable {
                                             transportAuthorized: { authorized(true) })
             switch runner.dispatch(config: config, opening: opening, idle: latest.reading,
                                    previouslyHandled: ledger.handledTargets(for: accountTag), reserveOpening: {
-                attempt.reasonCode = "continue.at_opening"
+                attempt.reasonCode = AnchorAttempt.continuationReason
                 return reserve()
             }) {
             case .ordinary: break
             case .stop(let reason): return .skipped(reason, preflight)
-            case .attempted(let result, let occupies): continuationResult = result; continuationOccupies = occupies
+            case .attempted(let result): continuationResult = result
             }
         }
 
@@ -411,6 +501,9 @@ public final class AnchorExecutor: @unchecked Sendable {
         }
         attempt.verifiedAt = now()
         switch verdict {
+        case _ where continuationResult?.exit == .nonzero:
+            // Explicit refusal or cancellation: a simultaneous user opening cannot confirm ours.
+            attempt.status = .failed
         case .confirmed(let resets):
             attempt.status = .confirmed
             attempt.resetsAt = resets
@@ -420,7 +513,7 @@ public final class AnchorExecutor: @unchecked Sendable {
         case .notCounted:
             // Even if the quota meter is still floating, a real turn was accepted or may be queued. Never
             // mark that target retryable merely because its quota use has not appeared yet.
-            attempt.status = continuationOccupies ? .unverified : (result.exit == .ok && !result.turnFailed ? .notCounted : .failed)
+            attempt.status = continuationResult != nil ? .unverified : (result.exit == .ok && !result.turnFailed ? .notCounted : .failed)
         case .pending:
             attempt.status = result.exit == .launchFailed ? .failed : .unverified
         }

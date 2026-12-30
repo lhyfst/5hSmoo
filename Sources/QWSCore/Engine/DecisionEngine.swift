@@ -57,6 +57,8 @@ public struct EngineInput: Sendable {
     public var evidenceFailures: [String]
     /// The Mac woke (from a recorded sleep) shortly before `now`: allow the conservative rest-of-day re-evaluation.
     public var justWoke: Bool = false
+    /// Live callers also provide the interval, so an unrelated nap cannot revive an earlier opening.
+    public var wakeSleep: SleepWindow?
 
     public init(now: Date, plan: Plan, calendar: Calendar? = nil, strategy: SchedulingStrategy?, paused: Bool,
                 window: ShortWindowView, weeklyUsedPercent: Double? = nil, ordinaryUsageAllowed: Bool? = nil,
@@ -119,6 +121,9 @@ public enum SendGate {
         }
         if ledgerCorrupt {
             return Reason("engine.ledger_corrupt", tr("开窗记录损坏，已停止自动开窗（运行 smoo repair ledger）", "The open-window record is damaged; automatic opening stopped (run smoo repair ledger)"))
+        }
+        if !config.plan.validate().isEmpty || !config.profileIssues.isEmpty {
+            return Reason("engine.plan_invalid", tr("方案无效，已停止自动开窗。请检查所有方案。", "Automatic opening stopped: check all plans for invalid settings."))
         }
         // A plan without any refresh target (a profile with refresh times cleared) never sends. Older per-weekday
         // plans may derive targets from block midpoints; those count as targets.
@@ -264,18 +269,17 @@ public enum DecisionEngine {
     }
 
     /// Right after a wake, when the flexible strategy would skip the missed target: open now only if the rest-of-day
-    /// comparison clearly favours it (see `WakeReplan`). The first still-pending target is recorded as served.
+    /// comparison clearly favours it. A host pinned to a specific minute never uses Mac wake replanning.
     static func wakeReplan(_ input: EngineInput, ctx: StrategyContext, strategy: SchedulingStrategy, cal: Calendar) -> EngineAction? {
-        guard input.justWoke, input.window.phase == .unanchored, input.window.confirmed,
+        guard input.justWoke, input.requiredTarget == nil, input.window.phase == .unanchored, input.window.confirmed,
               let outcome = WakeReplan.evaluate(plan: input.plan, strategy: strategy, now: input.now, windowIdle: true,
-                                                handledTargets: input.handledTargets, calendar: cal),
-              outcome.openNow,
-              let target = ctx.targets.first(where: { $0.time > input.now && !ctx.isHandled($0.time) }) else { return nil }
+                                                handledTargets: input.handledTargets, calendar: cal, sleep: input.wakeSleep),
+              outcome.openNow else { return nil }
         let refresh = input.now.addingTimeInterval(ctx.windowLength)
         let saved = Int((outcome.keepPlanMinutes - outcome.openNowMinutes).rounded())
         return .anchorNow(Reason("wake.open_now",
                                  tr("醒来后重新评估：现在开窗约 \(hhmm(refresh, cal)) 刷新，预计今天少等约 \(saved) 分钟（模型估算）",
                                     "Re-evaluated on wake: opening now refreshes around \(hhmm(refresh, cal)), about \(saved) min less waiting today (model estimate)"),
-                                 target: target.time))
+                                 target: outcome.target))
     }
 }

@@ -17,6 +17,8 @@ public enum WakeReplan {
     public static let heavyHoursScenarios = [2.0, 3.0, 4.0]
 
     public struct Outcome: Equatable, Sendable {
+        /// The unserved refresh whose opening was missed, never a later plan occurrence.
+        public var target: Date
         public var openNow: Bool
         /// Average interrupted minutes for the rest of today: (keep plan, open now).
         public var keepPlanMinutes: Double
@@ -26,13 +28,19 @@ public enum WakeReplan {
 
     /// `now` must be within today; `windowIdle` = confirmed idle by two reads.
     public static func evaluate(plan: Plan, strategy: SchedulingStrategy, now: Date, windowIdle: Bool,
-                                handledTargets: [Date] = [], calendar: Calendar? = nil) -> Outcome? {
+                                handledTargets: [Date] = [], calendar: Calendar? = nil, sleep: SleepWindow? = nil) -> Outcome? {
         guard windowIdle, strategy.id == "targets" else { return nil }
         let cal = calendar ?? plan.calendar()
-        // Only when the strategy itself would not open now.
         let ctx = StrategyContext(now: now, plan: plan, calendar: cal, handledTargets: handledTargets)
         if case .anchorNow = strategy.decide(ctx) { return nil }
-        let dayEnd = cal.startOfDay(for: now).addingTimeInterval(86_400)
+        // A future refresh alone is not a missed opening. Compare absolute instants across midnight.
+        guard let missed = ctx.targets.first(where: { target in
+            let opening = target.time.addingTimeInterval(-ctx.windowLength)
+            guard opening <= now, now < target.time, !ctx.isHandled(target.time) else { return false }
+            guard let sleep else { return true }
+            guard let end = sleep.end else { return false }
+            return sleep.start <= opening && opening <= end && end <= now
+        }), let dayEnd = cal.dateInterval(of: .day, for: now)?.end else { return nil }
         let remaining = plan.blocks(from: now, to: dayEnd, calendar: cal).filter { $0.end > now }
         guard !remaining.isEmpty else { return nil }
 
@@ -47,7 +55,7 @@ public enum WakeReplan {
         let avgOpen = open.reduce(0, +) / Double(open.count)
         let worst = zip(open, keep).map { $0 - $1 }.max() ?? 0
         let adopt = avgKeep - avgOpen >= minGain && worst <= maxLoss
-        return Outcome(openNow: adopt, keepPlanMinutes: avgKeep, openNowMinutes: avgOpen, worstLoss: worst)
+        return Outcome(target: missed.time, openNow: adopt, keepPlanMinutes: avgKeep, openNowMinutes: avgOpen, worstLoss: worst)
     }
 
     static func simulate(plan: Plan, strategy: SchedulingStrategy, now: Date, until: Date, blocks: [BlockOccurrence],
