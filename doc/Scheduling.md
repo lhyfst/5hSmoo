@@ -27,6 +27,17 @@ On either platform, **Overview → Settings → Prevent idle sleep on AC power**
 
 **Launch at login** is separate. On Windows it registers a shortcut for the current user and starts 5hSmoo in the tray after sign-in, not at system boot. It doesn’t enable scheduled sending. If you move the portable folder, turn the option off first, then turn it back on from the new location.
 
+### macOS menu bar icon
+
+Read the two bars as one symbol, not as separate five-hour and weekly quota gauges. Click the icon to see the latest reading or check whether **Enable** is on.
+
+| Icon | Meaning |
+| --- | --- |
+| Upper bar filled, lower bar outlined | No active five-hour window has been identified. This also appears before the first reading; it doesn’t mean automatic opening is off. |
+| Both bars filled | A five-hour window is counting down, whether you or 5hSmoo opened it. |
+| Both bars outlined with a slash | Scheduling is paused. An existing quota window can still be counting down. |
+| Both bars filled with a dot at the upper right | Needs attention: a read error left the window state unknown, or the local opening log cannot be read. |
+
 [Back to the English README](../README.md)
 
 ## 简体中文
@@ -53,5 +64,16 @@ On either platform, **Overview → Settings → Prevent idle sleep on AC power**
 两端都可在 **概览 → 设置 → 接电时防止自动睡眠** 开启此选项，默认为关。有有效计划、启用自动开窗且接电时，5hSmoo 才请求系统不要因空闲而入睡，屏幕仍可熄灭。拔电、停用计划或退出应用即解除。不更改系统电源方案，也不保证合盖或手动睡眠后仍可运行。
 
 「开机自动启动」是独立选项。Windows 会为当前用户登记一个快捷方式，在登录后启动托盘，不是在登录前运行，也不授权发送。如果要移动便携目录，先关闭该项，再从新位置重新开启。
+
+### macOS 菜单栏图标
+
+上下两条要合起来看，不是分别表示五小时额度和周额度。点开图标，可以查看最近读数和「启用」开关。
+
+| 图标样式 | 含义 |
+| --- | --- |
+| 上实心、下空心 | 尚未识别到正在计时的五小时窗口。刚启动、还没读到数据时也会这样显示，不代表自动开窗已关闭。 |
+| 上下都实心 | 五小时窗口正在计时，无论是你使用 Codex 开的，还是 5hSmoo 按计划开的。 |
+| 上下都空心，带斜线 | 调度已暂停；已有的额度窗口仍可继续计时。 |
+| 上下都实心，右上角有圆点 | 需要留意：读取额度出错，无法判断窗口状态，或本地开窗记录无法读取。 |
 
 [返回中文首页](../README_zh.md)
