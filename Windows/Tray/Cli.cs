@@ -44,7 +44,7 @@ internal static class LocalCli
             var output = Drain(child.StandardOutput, true, limit.Token);
             var errors = Drain(child.StandardError, false, limit.Token);
             await Task.WhenAll(output, errors, child.WaitForExitAsync(limit.Token)).WaitAsync(limit.Token);
-            if (child.ExitCode == 3 && arguments[0] is "plan" or "automation" or "continue")
+            if (child.ExitCode == 3 && arguments[0] is "plan" or "automation" or "continue" or "settings")
                 throw new UiError("本机设置已在别处修改。请重新载入，核对计划和授权后重试。", conflict: true);
             if (child.ExitCode == 4 && arguments[0] == "status")
                 throw QuotaUnavailable(await output);
@@ -100,8 +100,10 @@ internal sealed record Profile(string Id, string Name, string[] OpeningTimes, Wo
 internal sealed record Window(string Start, string Refresh);
 internal sealed record Permissions([property: JsonRequired] int Revision, [property: JsonRequired] bool OpeningEnabled,
     [property: JsonRequired] bool ContinuationEnabled);
-internal sealed record Plan([property: JsonRequired] int Revision, [property: JsonRequired] string? ActiveProfileID, Profile[] Profiles, Window[] Windows,
+internal sealed record PowerSetting([property: JsonRequired] int Revision, [property: JsonRequired] bool KeepAwakeOnAC,
     [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled);
+internal sealed record Plan([property: JsonRequired] int Revision, [property: JsonRequired] string? ActiveProfileID, Profile[] Profiles, Window[] Windows,
+    [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled, [property: JsonRequired] bool KeepAwakeOnAC);
 internal sealed record Change([property: JsonRequired] int Revision, [property: JsonRequired] bool Applied, Profile Profile, Window[] Windows);
 
 internal sealed record Draft(string Blocks, string Openings, string ContinueAt)
@@ -115,7 +117,7 @@ internal sealed record Draft(string Blocks, string Openings, string ContinueAt)
             string.Join(',', profile.ContinueAt));
 
     public static string Lines(string value) => value == "none" ? "" : value.Replace(",", Environment.NewLine);
-    private static string[] Items(string text) => text.Split(['\r', '\n', ',', '，', '、'],
+    internal static string[] Items(string text) => text.Split(['\r', '\n', ',', '，', '、'],
         StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
     private static string List(string[] items) => items.Length == 0 ? "none" : string.Join(',', items);
     private static int Minute(string s, bool end = false)
@@ -172,12 +174,32 @@ internal sealed class Client(Func<string[], CancellationToken, Task<string>> run
         return p;
     }
 
+    public async Task<PowerSetting> KeepAwake(bool enabled, int expected, CancellationToken stop)
+    {
+        var p = await Read<PowerSetting>(["settings", "keep-awake", enabled ? "on" : "off", "--expect-revision",
+            expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
+        if (p.Revision <= expected || p.KeepAwakeOnAC != enabled) throw new JsonException();
+        return p;
+    }
+
+    public async Task<string[]> Recommend(string blocks, int expected, CancellationToken stop)
+    {
+        var p = await Read<Change>(["plan", "recommend", "--blocks", blocks, "--json"], stop);
+        if (p.Applied || p.Profile?.OpeningTimes == null || p.Windows == null) throw new JsonException();
+        if (p.Revision != expected) throw new UiError("本机设置已在别处修改。请重新载入后重试。", conflict: true);
+        return p.Profile.OpeningTimes; // The draft, not the stored profile, owns continuation marks.
+    }
+
     public async Task<Change> Edit(bool apply, Draft draft, int expected, CancellationToken stop)
     {
         var plan = await Read<Change>(["plan", apply ? "apply" : "preview", "--blocks", draft.Blocks,
             "--open", draft.Openings, "--continue-at", draft.ContinueAt, "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
+        static bool Matches(IEnumerable<string> values, string csv) => values.Order(StringComparer.Ordinal)
+            .SequenceEqual(Draft.Items(Draft.Lines(csv)).Order(StringComparer.Ordinal));
         if (plan.Applied != apply || (apply ? plan.Revision <= expected : plan.Revision != expected) ||
-            plan.Profile == null || plan.Windows == null) throw new JsonException();
+            plan.Profile?.OpeningTimes == null || plan.Profile.ContinueAt == null || plan.Windows == null ||
+            !Matches(plan.Profile.OpeningTimes, draft.Openings) || !Matches(plan.Profile.ContinueAt, draft.ContinueAt) ||
+            !Matches(plan.Windows.Select(w => w.Start), draft.Openings)) throw new JsonException();
         return plan;
     }
 }

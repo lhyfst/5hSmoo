@@ -35,6 +35,7 @@ private func run(_ raw: [String]) throws -> Reply {
         smoo profile use <ID|NAME> [--expect-revision N]
         smoo automation show|on|off [--expect-revision N]
         smoo continue show|on|off [--expect-revision N]
+        smoo settings keep-awake show|on|off [--expect-revision N]
         smoo scheduler run
 
         \(tr("所有命令可加 --json；QWS_LANG=en 可切换英文。status 绝不发送消息；离线模式不读取 Codex，也不显示缓存。", "Add --json to any command. Set QWS_LANG=zh for Chinese. Status never sends a message; offline mode skips Codex and never shows cached quota."))
@@ -54,6 +55,7 @@ private func run(_ raw: [String]) throws -> Reply {
     case "profile": return try profileCommand(args)
     case "automation": return try grantCommand(.opening, args)
     case "continue": return try grantCommand(.continuation, args)
+    case "settings": return try settingsCommand(args)
     case "scheduler": return try runWindowsScheduler(args)
     case "anchor":
         throw CLIError(2, "windows.unsupported", tr("Windows 不提供手动开窗命令。", "Manual opening is not available on Windows."))

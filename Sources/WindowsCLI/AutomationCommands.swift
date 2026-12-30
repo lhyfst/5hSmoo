@@ -8,8 +8,24 @@ func grantSummary(_ config: AppConfig, store: ConfigStore) -> Reply {
     let on = tr("已开启", "on"), off = tr("已关闭", "off")
     let text = tr("本机自动开窗：", "Automatic opening on this installation: ") + (grants.opening ? on : off)
         + "\n" + tr("本机开窗时续跑：", "Continuation at marked openings: ") + (grants.continuation ? on : off)
+        + "\n" + tr("接电时防止自动睡眠：", "Prevent idle sleep on AC power: ") + (config.keepAwakeOnAC ? on : off)
         + "\n" + tr("修订号：", "Revision: ") + String(config.revision)
-    return Reply(["revision": config.revision, "openingEnabled": grants.opening, "continuationEnabled": grants.continuation], text)
+    return Reply(["revision": config.revision, "openingEnabled": grants.opening,
+                  "continuationEnabled": grants.continuation, "keepAwakeOnAC": config.keepAwakeOnAC], text)
+}
+
+func settingsCommand(_ args: [String]) throws -> Reply {
+    guard args.count >= 2, args[0] == "keep-awake", ["show", "on", "off"].contains(args[1]) else {
+        throw CLIError.unexpected
+    }
+    let expected = try Options(args.dropFirst(2), allowing: ["--expect-revision"]).expectedRevision()
+    let store = try makeStore(), config = try store.load()
+    try checkRevision(expected, config)
+    if args[1] == "show" { return grantSummary(config, store: store) }
+    let saved = try store.update(expectRevision: expected ?? config.revision, by: "windows-cli") {
+        $0.keepAwakeOnAC = args[1] == "on"
+    }
+    return grantSummary(saved, store: store)
 }
 
 func grantCommand(_ grant: WindowsGrant, _ args: [String]) throws -> Reply {

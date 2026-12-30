@@ -1,19 +1,16 @@
 #requires -Version 7.0
-# Run from smoke_windows.ps1: it owns the isolated profile, fixture and child cleanup.
-param(
-    [Parameter(Mandatory)][scriptblock]$StartDesktop, [Parameter(Mandatory)][scriptblock]$FinishDesktop,
-    [Parameter(Mandatory)][scriptblock]$ShowPlan, [Parameter(Mandatory)][scriptblock]$Trace,
-    [Parameter(Mandatory)][string]$Config, [Parameter(Mandatory)][string]$ReadTrace
-)
+# Internal to smoke_windows.ps1 after ZIP verification. No PID, HWND or arbitrary executable parameter.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if (-not $IsWindows) { throw 'Windows is required for the native window check.' }
+Check ($IsWindows -and $envMap.QWS_REQUIRE_FAKE -ceq '1' -and $envMap.QWS_CODEX -ceq $fake -and
+    $gui -ceq (Join-Path $pkg '5hSmoo.exe')) 'Native window acceptance needs the isolated package and synthetic provider.'
 
-# No desktop-wide enumeration, simulated keyboard/mouse input, or focus changes. BM_CLICK
-# goes to a WinForms Button; the owned native MessageBox receives its own button's command.
+# Only message this invocation's own no-argument GUI and its children. Never move the system
+# cursor, inject global input, inspect the shell/tray, or operate the production Startup switch.
 Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -28,9 +25,16 @@ public sealed class SmooTestWindow {
     [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] static extern int GetClassNameW(IntPtr w, StringBuilder buf, int size);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint msg, UIntPtr size, [Out] StringBuilder buf, uint flags, uint ms, out UIntPtr result);
     [DllImport("user32.dll", ExactSpelling=true)] static extern bool PostMessageW(IntPtr w, uint msg, IntPtr wp, IntPtr lp);
-    readonly int pid; readonly IntPtr main;
-    public SmooTestWindow(int pid, IntPtr main) { this.pid = pid; this.main = main; }
-    bool Own(IntPtr w) => w != IntPtr.Zero && GetWindowThreadProcessId(w, out var p) != 0 && p == pid;
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr w);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr w);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    [DllImport("user32.dll", ExactSpelling=true)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint msg, UIntPtr wp, IntPtr lp, uint flags, uint ms, out UIntPtr result);
+    readonly Process child; readonly IntPtr main;
+    public SmooTestWindow(Process child) { this.child = child; this.main = child.MainWindowHandle; }
+    bool Own(IntPtr w) => w != IntPtr.Zero && !child.HasExited && GetWindowThreadProcessId(w, out var p) != 0 && p == child.Id;
     static string Class(IntPtr w) { var b = new StringBuilder(256); GetClassNameW(w, b, b.Capacity); return b.ToString(); }
     static string Text(IntPtr w) {
         var b = new StringBuilder(512);
@@ -46,8 +50,50 @@ public sealed class SmooTestWindow {
         Class(w).IndexOf(".BUTTON.", StringComparison.OrdinalIgnoreCase) >= 0 && IsWindowEnabled(w) && Text(w) == caption) : IntPtr.Zero;
     public bool Ready(string caption) => Own(Button(caption));
     public bool Click(string caption) {
+        // An accidental caption substitution cannot toggle authorizations or login registration.
+        if (!(new[]{"刷新额度","填入默认排程","按工作时段推荐","撤销推荐","预览草稿","保存预览","重新载入","开窗＋继续"}).Contains(caption)) return false;
         var button = Button(caption);
         return Own(button) && PostMessageW(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK, async: save opens a modal loop
+    }
+    IntPtr Tabs() => Children(main).SingleOrDefault(w => Class(w).IndexOf("SysTabControl32", StringComparison.OrdinalIgnoreCase) >= 0);
+    static int Query(IntPtr w, uint msg) => SendMessageTimeoutW(w, msg, UIntPtr.Zero, IntPtr.Zero, 2, 200, out var n) != IntPtr.Zero ? unchecked((int)n.ToUInt32()) : -1;
+    public bool OnPage(int index) {
+        var tabs = Tabs();
+        return Own(tabs) && Query(tabs, 0x1304) == 2 && Query(tabs, 0x130B) == index && // TCM_GETITEMCOUNT / GETCURSEL
+            Children(tabs).Any(w => Text(w) == (index == 0 ? "概览" : "计划")); // actual visible TabPage, not a loose form caption
+    }
+    public bool ToPlan() {
+        var tabs = Tabs();
+        // Unlike TCM_SETCURSEL, SETCURFOCUS on ordinary tabs notifies WinForms (TCN_SELCHANGE).
+        return Own(tabs) && OnPage(0) && PostMessageW(tabs, 0x1330, (IntPtr)1, IntPtr.Zero);
+    }
+    public bool SettingsInOrder() {
+        int bottom = int.MinValue;
+        var buttons = Children(main).Where(w => Class(w).IndexOf(".BUTTON.", StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
+        foreach (var name in new[]{"接电时防止自动睡眠", "开机自动启动", "开窗时可自动继续"}) {
+            var w = buttons.SingleOrDefault(b => Text(b).StartsWith(name + "：", StringComparison.Ordinal));
+            if (!Own(w) || !GetWindowRect(w, out var r) || r.Top < bottom || r.Bottom <= r.Top) return false;
+            bottom = r.Bottom;
+        }
+        return !buttons.Any(b => new[]{"开启自动开窗", "关闭自动开窗", "启用"}.Contains(Text(b)));
+    }
+    public bool Timeline(bool workLane, int fromMinute, int toMinute) {
+        const string name = "24 小时排程时间轴";
+        var w = Children(main).SingleOrDefault(item => Text(item) == name);
+        if (!Own(w) || !IsWindowEnabled(w) || !OnPage(1) || fromMinute < 0 || toMinute < 0 || fromMinute >= 1440 || toMinute >= 1440) return false;
+        // Calculate in the control's native client pixels, including on scaled monitors.
+        var old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(w));
+        try {
+            if (!GetClientRect(w, out var r)) return false;
+            double scale = GetDpiForWindow(w) / 96.0;
+            int left = (int)Math.Round(44 * scale), width = r.Right - left - (int)Math.Round(12 * scale);
+            int y = (int)Math.Round((workLane ? 84 : 34) * scale);
+            if (scale <= 0 || width < 120 || y >= r.Bottom) return false;
+            IntPtr Point(int m) => (IntPtr)((y << 16) | (left + (int)Math.Round(width * m / 1440.0)));
+            return PostMessageW(w, 0x0201, (IntPtr)1, Point(fromMinute)) &&
+                (fromMinute == toMinute || PostMessageW(w, 0x0200, (IntPtr)1, Point(toMinute))) &&
+                PostMessageW(w, 0x0202, IntPtr.Zero, Point(toMinute)); // WM_LBUTTONDOWN, optional drag, WM_LBUTTONUP
+        } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
     }
     public bool Answer(int id) {
         if (!Own(main) || IsWindowEnabled(main) || (id != 6 && id != 7)) return false;
@@ -74,7 +120,9 @@ function Get-TestWindow {
     Wait-UI {
         $desktop.Process.Refresh()
         if ($desktop.Process.MainWindowHandle -ne [IntPtr]::Zero -and $desktop.Process.MainWindowTitle -ceq '5hSmoo · 额度与日程') {
-            [SmooTestWindow]::new($desktop.Process.Id, $desktop.Process.MainWindowHandle)
+            Check ($children.Contains($desktop.Process) -and $desktop.Process.StartInfo.FileName -ceq $gui -and
+                $desktop.Process.StartInfo.ArgumentList.Count -eq 0) 'Refusing a window outside this no-argument test launch.'
+            [SmooTestWindow]::new($desktop.Process)
         }
     }
 }
@@ -86,22 +134,31 @@ function Wait-Captions([string[]]$Parts) {
     }
 }
 function Press([string]$Button) { $null = Wait-UI { $ui.Click($Button) } }
+function Open-PlanPage {
+    $null = Wait-UI { $ui.OnPage(0) -and $ui.SettingsInOrder() }
+    Check (-not $ui.Ready('预览草稿')) 'Plan controls should not appear on Overview.'
+    $null = Wait-UI { $ui.ToPlan() }
+    $null = Wait-UI { $ui.OnPage(1) -and $ui.Ready('预览草稿') }
+    Wait-Captions @('24 小时排程时间轴')
+    Check (-not $ui.Ready('刷新额度')) 'Overview controls should not appear on Plan.'
+}
 function Assert-State([string]$ExpectedTrace, [string]$ExpectedHash) {
-    if ((& $Trace) -cne $ExpectedTrace) { throw "WinForms [$phase]: unexpected provider calls." }
-    if ((Get-FileHash -LiteralPath $Config).Hash -cne $ExpectedHash) { throw "WinForms [$phase]: unexpected config write." }
+    if ((Calls) -cne $ExpectedTrace) { throw "WinForms [$phase]: unexpected provider calls." }
+    if ((Get-FileHash -LiteralPath $config).Hash -cne $ExpectedHash) { throw "WinForms [$phase]: unexpected config write." }
 }
 function Close-Desktop {
     if (-not $desktop.Process.CloseMainWindow()) { throw "WinForms [$phase]: close was not accepted." }
-    $closed = & $FinishDesktop $desktop
+    $closed = Receive-Run $desktop 12
     if ($closed.Code -ne 0 -or $closed.Text -or $closed.ErrorText) { throw "WinForms [$phase]: unclean exit." }
 }
 
 $phase = 'offline launch'
-$initialTrace = & $Trace; $afterRefresh = $initialTrace + $ReadTrace; $initialHash = (Get-FileHash -LiteralPath $Config).Hash
+$initialTrace = Calls; $afterRefresh = $initialTrace + $okTrace; $initialHash = (Get-FileHash -LiteralPath $config).Hash
 $revision = 2; $savedRevision = $revision + 1
 $offlineText = '尚无本机读数'; $name = '烟测 Plan'
+$times = '05:00,10:00,15:00,20:00'; $resets = '10:00,15:00,20:00,01:00'
 $pairs = @('05:00 → 10:00', '10:00 → 15:00', '15:00 → 20:00', '20:00 → 次日 01:00')
-$desktop = & $StartDesktop; $ui = Get-TestWindow
+$desktop = Start-Isolated $gui; $ui = Get-TestWindow
 Wait-Captions @($offlineText, $name, "本机修订 $revision")
 Assert-State $initialTrace $initialHash
 
@@ -114,8 +171,24 @@ $null = Wait-UI {
 Assert-State $afterRefresh $initialHash
 
 $phase = 'default draft and preview'
+if ($hasScheduleParity) { Open-PlanPage }
 Press '填入默认排程'; Wait-Captions @('默认排程已填入草稿，尚未保存')
 Assert-State $afterRefresh $initialHash
+if ($hasScheduleParity) {
+    $phase = 'native timeline: move work, add an opening, select a different opening for continuation'
+    $null = Wait-UI { $ui.Timeline($true, 600, 540) } # drag 10:00→09:00 inside the 08:00–12:00 block
+    Wait-Captions @('07:00-11:00')
+    $null = Wait-UI { $ui.Timeline($false, 120, 120) }; Wait-Captions @('02:00 · 仅开窗')
+    $null = Wait-UI { $ui.Timeline($false, 1200, 1200) }; Wait-Captions @('20:00 · 仅开窗')
+    Press '开窗＋继续'; Wait-Captions @('20:00 · 开窗＋继续')
+    Assert-State $afterRefresh $initialHash
+    $phase = 'recommend and undo without committing changes'
+    Press '按工作时段推荐'; Wait-Captions @('工作时段推荐已填入草稿'); Assert-State $afterRefresh $initialHash
+    Press '撤销推荐'; Wait-Captions @('已撤销推荐', '02:00', '07:00-11:00'); Assert-State $afterRefresh $initialHash
+    $times = '02:00,' + $times; $resets = '07:00,' + $resets
+    $pairs[3] += '（可续跑）'; $pairs += '02:00 → 07:00'
+}
+$phase = 'preview without write'
 Press '预览草稿'; Wait-Captions (@("已预览修订 $revision 的草稿，尚未保存") + $pairs)
 Assert-State $afterRefresh $initialHash
 
@@ -127,17 +200,25 @@ Assert-State $afterRefresh $initialHash
 $phase = 'confirm save and independent CLI readback'
 Press '保存预览'; $null = Wait-UI { $ui.Answer(6) }
 Wait-Captions (@('已保存到本机', "本机修订 $savedRevision") + $pairs)
-$plan = & $ShowPlan
+$plan = Run-Cli @('plan', 'show')
 $active = @($plan.profiles | Where-Object { $_.id -ceq $plan.activeProfileID })
-$times = '05:00,10:00,15:00,20:00'
 if ($plan.revision -ne $savedRevision -or $active.Count -ne 1 -or $active[0].name -cne $name -or
     ($active[0].openingTimes -join ',') -cne $times -or ($plan.windows.start -join ',') -cne $times -or
-    ($plan.windows.refresh -join ',') -cne '10:00,15:00,20:00,01:00') { throw "WinForms [$phase]: wrong persisted plan." }
-$savedHash = (Get-FileHash -LiteralPath $Config).Hash
+    ($plan.windows.refresh -join ',') -cne $resets) { throw "WinForms [$phase]: wrong persisted plan." }
+$savedHash = (Get-FileHash -LiteralPath $config).Hash
+if ($hasScheduleParity) {
+    $blocks = ($active[0].workBlocks | ForEach-Object { $_.start + '-' + $_.end }) -join ','
+    Check ($blocks -ceq '07:00-11:00,13:00-18:00,18:00-23:00' -and ($active[0].continueAt -join ',') -ceq '20:00' -and
+        $plan.openingEnabled -is [bool] -and -not $plan.openingEnabled -and $plan.continuationEnabled -is [bool] -and -not $plan.continuationEnabled) 'Wrong work range/marker or a draft granted sending permission.'
+    Press '重新载入'; Wait-Captions (@('当前为本机计划', '07:00-11:00', "本机修订 $savedRevision") + $pairs)
+}
 Close-Desktop; Assert-State $afterRefresh $savedHash
 
 $phase = 'offline relaunch'
-$desktop = & $StartDesktop; $ui = Get-TestWindow
-Wait-Captions (@($offlineText, $name, "本机修订 $savedRevision") + $pairs)
+$desktop = Start-Isolated $gui; $ui = Get-TestWindow
+Wait-Captions @($offlineText, $name, "本机修订 $savedRevision")
+if ($hasScheduleParity) { Open-PlanPage }
+Wait-Captions $pairs
 Close-Desktop; Assert-State $afterRefresh $savedHash
-Write-Host 'PASS production WinForms: offline launch/relaunch, one manual read, real preview, decline without write, confirmed save +1 and all four openings.'
+Write-Host 'PASS production WinForms: offline launch/relaunch, one manual read, real preview, decline without write, confirmed save +1 and exact packaged CLI readback.'
+if ($hasScheduleParity) { Write-Host 'PASS native Overview/Plan, settings order, timeline drag/add/select/continue, reversible recommendation and reload without granting or sending.' }

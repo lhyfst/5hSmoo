@@ -45,20 +45,18 @@ Automatic opening and continuation are both off by default. Planning and viewing
 
 1. Download the **Windows x64 portable ZIP** and `SHA256SUMS.txt` from the [latest release](https://github.com/lhyfst/5hSmoo/releases/latest). The Windows preview is unsigned.
 2. Check the ZIP with `Get-FileHash` in PowerShell and compare it with the matching entry in `SHA256SUMS.txt`. Extract it once, keep both executables and the DLLs together, and double-click **`5hSmoo.exe`**. The desktop app is in Chinese; `smoo.exe` is the [command-line interface](doc/CLI.md#windows-x64).
-3. Enter your work hours and opening times, preview the schedule, then save it. To open windows automatically, sign in to the native Codex CLI with your personal Plus account and enable automatic opening. Leave 5hSmoo running in the tray. Your PC needs to be awake and online at opening time. Missed openings are skipped.
-4. For an opening that should also resume an interrupted task, mark that time in the schedule and separately enable continuation. For example, mark only **20:00**. If 5hSmoo observed the five-hour quota run out and recover, it can resume an eligible conversation instead of sending the small opening request.
 
-To uninstall, quit the app and delete the extracted folder. Your saved schedule stays in `%LOCALAPPDATA%\5hSmoo`.
+To uninstall, turn off launch at login if you enabled it, quit 5hSmoo, and delete the extracted folder. Your saved schedule stays in `%LOCALAPPDATA%\5hSmoo`.
 
-## Set your schedule on macOS
+## Set your schedule
 
-Open **5hSmoo → Settings → Plan**.
+Open **Settings → Plan** from the 5hSmoo menu bar icon (macOS) or tray menu (Windows). In the Chinese Windows preview, Plan is the second tab.
 
 1. **Mark your work hours.** Drag across the **Work** row to mark when you use Codex most.
-2. **Choose when you want fresh quota.** Pick a time inside each work period, not after it ends.
-3. **Count back five hours.** Click the **Openings** row to add that earlier time, or drag a label to move it. Click 5hSmoo in the menu bar, turn on **Enable**, and leave the app running.
+2. **Choose when you want fresh quota.** Pick a reset time inside each work period.
+3. **Count back five hours.** Click that earlier time in the **Openings** row. Drag an existing opening to move it. On Windows, preview the plan and confirm to save; on macOS, timeline edits are saved as you go.
 
-Your Mac needs to be awake and online at opening time, but the screen can be off. For overnight use, you can turn on **Prevent idle sleep on AC power** in Overview → Settings.
+To run the plan, turn on **Enable** in the menu bar or tray menu and leave 5hSmoo running. Your computer needs to be awake and online at opening time; the screen can be off. For overnight use, **Overview → Settings** has an optional **Prevent idle sleep on AC power** switch.
 
 <table align="center">
   <thead>
@@ -71,19 +69,19 @@ Your Mac needs to be awake and online at opening time, but the screen can be off
   </tbody>
 </table>
 
-**Resume in the evening:** the plan below adds a fourth opening at **20:00**. Select that time, choose **Open + continue**, and enable **Allow continuation at opening** in Overview. Only the purple opening can resume an interrupted task; the other three just open windows.
+**Resume in the evening:** Add a fourth opening at **20:00**, select it and choose **Open + continue**. Save the plan, then turn on **Allow continuation at opening** in Overview. Only the purple opening can resume an eligible interrupted task; the other three just open windows.
 
-![Plan view with a single purple Open + continue marker at 20:00 and a usage curve across the day.](Resources/Brand/Plan-evening-en.png)
+![macOS example: the 20:00 opening is the only one marked for continuation.](Resources/Brand/Plan-evening-en.png)
 
 **Have an agent set your schedule:** Copy this prompt to your agent:
 
 ```text
 Set up my daily 5hSmoo schedule: https://github.com/lhyfst/5hSmoo
-Find the installed 5hSmoo.app and use its Contents/Resources/bin/smoo.
-Read my plan and recent usage. Ask for my work hours only if they’re unclear.
-Aim for a reset in the middle of each work period. Open five hours earlier.
-Preview my work hours, resets, openings and any continuation marks.
-Wait for my approval, then save the preview and read the plan back to verify it.
+Use the CLI from my installed copy: Contents/Resources/bin/smoo inside the Mac app, or smoo.exe next to 5hSmoo.exe on Windows.
+Read my plan and, if available, recent usage. Ask for my work hours if they’re unclear.
+Aim for a reset midway through each work period; schedule the opening five hours earlier.
+Show me the preview, including work hours, openings, resets and any existing continuation marks.
+After I approve, save that preview using its revision and read the plan back. If it changed, ask again.
 Don’t enable automatic sending or add continuation marks for me.
 ```
 

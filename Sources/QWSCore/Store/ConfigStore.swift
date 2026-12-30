@@ -101,7 +101,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     private var standardDayVersion: Int = 2
     /// Interface language (nil = default, Simplified Chinese). Changing it never touches plans or schedules.
     public var language: Lang? = nil
-    /// macOS-only power preference, not a grant to open windows or continue a conversation.
+    /// Local AC power preference, not a grant to open windows or continue a conversation.
     public var keepAwakeOnAC = false
 
     /// Show the first-run setup only to people who have not configured anything yet.

@@ -23,6 +23,7 @@ Open PowerShell in the extracted folder containing **both** executables and thei
 | `plan preview` / `apply` with `--continue-at LIST` | Mark a subset of `--open` (e.g. `20:00`); `none` clears the marks. 续跑只能标在已有开窗上，单独标记不授权发送。 |
 | `automation show\|on\|off [--expect-revision N]` | `on` authorizes this installation to make scheduled requests using the eligible signed-in personal Plus account. `off` stops new openings **and** continuations. 显式开启才会发送；关闭后不会再触发。 |
 | `continue show\|on\|off [--expect-revision N]` | Separately authorize resuming eligible interrupted conversations at marked openings. Both grants are required. 续跑另行授权；只在标记的开窗时刻执行，不会在检测到额度恢复时立即发送。 |
+| `settings keep-awake show\|on\|off [--expect-revision N]` | Read or set `keepAwakeOnAC` without changing the plan or either sending permission. Default: off. 只读或设置接电防空闲睡眠偏好，不授予开窗或续跑权。 |
 
 Leave `5hSmoo.exe` running in the tray and the PC awake before the opening; missed times are skipped. `smoo.exe scheduler run` is the tray's child process, not a manual send command. 保持托盘运行、电脑醒着；退出应用不会留下后台调度。
 

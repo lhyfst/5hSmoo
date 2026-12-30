@@ -114,6 +114,8 @@ try {
     $helpText = (Run-Cli @('help')).help
     Check ($helpText.Contains('plan preview')) 'Help missing plan commands.'
     $hasAutomation = $helpText.Contains('--continue-at')
+    $hasScheduleParity = $helpText.Contains('settings keep-awake')
+    Check (([version]($v.version -split '[-+]')[0] -lt [version]'0.5.3') -or $hasScheduleParity) 'New package missing settings keep-awake in help; refusing to run only legacy checks.'
     Check (-not $Automation -or $hasAutomation) 'The requested automation acceptance needs an automation-enabled package.'
     $okTrace = "launch`ninitialize`ninitialized`naccount/read`naccount/rateLimits/read`n"
     foreach ($mode in 'fast', 'split', 'weekly-only', 'signed-out', 'other-pool', 'error', 'timeout') {
@@ -195,6 +197,74 @@ try {
         Write-Host 'PASS first run: native npm and standalone discovery/precedence, no shim or invalid-path fallback, default profile location, corrupt config preserved.'
     } finally { $envMap = $oldEnv }
 
+    if ($hasScheduleParity) {
+        # Run the real login argument directly; never register a Startup item or automate the OS shell.
+        $loginTrace = Calls
+        Check (-not [IO.Directory]::Exists($qws) -and [IO.Directory]::GetFileSystemEntries($codexHome).Count -eq 0) 'Login smoke needs a pristine private schedule and empty Codex home.'
+        $power = Run-Cli @('settings','keep-awake','show','--expect-revision','0')
+        Check ($power.revision -eq 0 -and $power.keepAwakeOnAC -is [bool] -and -not $power.keepAwakeOnAC -and
+            -not $power.openingEnabled -and -not $power.continuationEnabled -and -not [IO.Directory]::Exists($qws) -and (Calls) -ceq $loginTrace) 'Pristine keep-awake show wrote state or was not off and unauthorized.'
+        $loginRun = Start-Isolated $gui @('--login'); $loginHost = $loginRun.Process; $loginWorker = $null
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while ($clock.Elapsed.TotalSeconds -lt 40) {
+            $loginHost.Refresh()
+            Check (-not $loginHost.HasExited -and $loginHost.MainWindowHandle -eq [IntPtr]::Zero) 'Login launch exited or showed a main window.'
+            $rows = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($loginHost.Id) AND Name='smoo.exe'" | Where-Object {
+                $_.ExecutablePath -eq $cli -and $_.CommandLine -match '"?scheduler"?\s+"?run"?\s*$'
+            })
+            if ($rows.Count -gt 0) {
+                Check ($rows.Count -eq 1) 'Multiple workers for this login launch.'
+                $loginWorker = [Diagnostics.Process]::GetProcessById($rows[0].ProcessId)
+                $null = $loginWorker.Handle # pin this specific process for liveness and cleanup
+                Check ($loginWorker.MainModule.FileName -eq $cli -and -not $loginHost.HasExited) 'Login worker is not from the tested ZIP.'
+                $children.Add($loginWorker); break
+            }
+            Start-Sleep -Milliseconds 150
+        }
+        Check ($null -ne $loginWorker) 'Login launch did not start its packaged scheduler.'
+        # Sample at least two worker ticks. No focus changes, synthetic input or tray interactions.
+        for ($i = 0; $i -lt 10; $i++) {
+            $loginHost.Refresh()
+            Check (-not $loginHost.HasExited -and $loginHost.MainWindowHandle -eq [IntPtr]::Zero -and -not $loginWorker.WaitForExit(200)) 'Login GUI surfaced or its worker exited early.'
+        }
+        # CloseMainWindow deliberately ignores hidden windows. Find the hidden settings form on THIS
+        # child's threads, not the shell. WM_CLOSE takes the normal disposal path; never kill the worker to pass.
+        Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SmooLoginSmoke {
+    delegate bool Visit(IntPtr w, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint tid, Visit fn, IntPtr unused);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out int pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] static extern int GetWindowTextW(IntPtr w, StringBuilder text, int capacity);
+    [DllImport("user32.dll", ExactSpelling=true)] static extern bool PostMessageW(IntPtr w, uint msg, IntPtr wp, IntPtr lp);
+    public static bool CloseHiddenForm(Process host) {
+        foreach (ProcessThread thread in host.Threads) {
+            bool posted = false;
+            EnumThreadWindows((uint)thread.Id, (w, ignored) => {
+                if (host.HasExited || GetWindowThreadProcessId(w, out var owner) == 0 || owner != host.Id || IsWindowVisible(w)) return true;
+                var title = new StringBuilder(128);
+                if (GetWindowTextW(w, title, title.Capacity) > 0 && title.ToString() == "5hSmoo · 额度与日程")
+                    posted = PostMessageW(w, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                return !posted;
+            }, IntPtr.Zero);
+            if (posted) return true;
+        }
+        return false;
+    }
+}
+'@
+        Check ([SmooLoginSmoke]::CloseHiddenForm($loginHost)) 'Could not close the hidden settings form belonging to this login launch.'
+        $closed = Receive-Run $loginRun 12
+        Check ($closed.Code -eq 0 -and $loginWorker.WaitForExit(12000) -and $loginWorker.ExitCode -eq 0) 'Hidden login host or its worker did not exit cleanly.'
+        $grants = Run-Cli @('automation','show')
+        Check ($grants.revision -eq 0 -and -not $grants.openingEnabled -and -not $grants.continuationEnabled -and
+            -not [IO.Directory]::Exists($qws) -and [IO.Directory]::GetFileSystemEntries($codexHome).Count -eq 0 -and (Calls) -ceq $loginTrace) 'Login launch wrote state, granted sends or contacted the synthetic provider.'
+        Write-Host 'PASS --login: hidden packaged GUI, live sibling scheduler, clean worker exit on host loss, no provider calls, permissions or account files.'
+    }
     $plan = Run-Cli @('plan', 'show'); Check ($plan.revision -eq 0 -and $plan.profiles.Count -eq 0) 'Initial plan not empty.'
     $profiles = Run-Cli @('profile', 'list'); Check ('standard-day' -in $profiles.profiles.id) 'Standard-day template not found.'
     $recommended = Run-Cli @('plan','recommend','--blocks','08:00-12:00'); Check (-not $recommended.applied -and $recommended.windows.Count -gt 0) 'No read-only recommendation.'
@@ -223,7 +293,37 @@ try {
     $self = Receive-Run (Start-Isolated $gui @('--self-test')) 45
     Check ($self.Code -eq 0 -and $self.Text.Contains('PASS 5hSmoo tray')) "Native WinForms self-test failed (exit $($self.Code)). $($self.ErrorText)"
     $desktopCheck = Join-Path $PSScriptRoot '../tools/ui-qa/WindowsCheck.ps1'
-    & $desktopCheck -StartDesktop { Start-Isolated $gui } -FinishDesktop { param($child) Receive-Run $child 12 } -ShowPlan { Run-Cli @('plan','show') } -Trace { Calls } -Config $config -ReadTrace $okTrace
+    & $desktopCheck
+    if ($hasScheduleParity) {
+        # No GUI or worker is running. These operations must be ordinary config edits, never power API calls or grants.
+        $beforePower = Calls
+        $initial = Run-Cli @('plan','show'); $rev = $initial.revision
+        function Schedule-And-Grants($p) {
+            ConvertTo-Json -Depth 12 -Compress -InputObject @($p.activeProfileID, $p.profiles, $p.windows, $p.openingEnabled, $p.continuationEnabled)
+        }
+        $unchanged = Schedule-And-Grants $initial
+        $powerArgs = @('settings','keep-awake')
+        $startHash = (Get-FileHash -LiteralPath $config).Hash
+        $display = Run-Cli ($powerArgs + @('show','--expect-revision',"$rev"))
+        Check ($display.revision -eq $rev -and $display.keepAwakeOnAC -is [bool] -and -not $display.keepAwakeOnAC -and
+            (Get-FileHash -LiteralPath $config).Hash -ceq $startHash) 'Power preference is not read-only and off by default.'
+        foreach ($action in 'on','off') {
+            $updated = Run-Cli ($powerArgs + @($action,'--expect-revision',"$rev"))
+            $enabled = $action -ceq 'on'; $next = $rev + 1
+            $currentHash = (Get-FileHash -LiteralPath $config).Hash
+            $staleAction = if ($enabled) { 'off' } else { 'on' }
+            $stale = Run-Cli ($powerArgs + @($staleAction,'--expect-revision',"$rev")) 3
+            $display = Run-Cli ($powerArgs + @('show','--expect-revision',"$next")); $actualPlan = Run-Cli @('plan','show')
+            foreach ($reply in @($updated, $display, $actualPlan)) {
+                Check ($reply.revision -eq $next -and $reply.keepAwakeOnAC -is [bool] -and $reply.keepAwakeOnAC -eq $enabled -and
+                    $reply.openingEnabled -is [bool] -and -not $reply.openingEnabled -and $reply.continuationEnabled -is [bool] -and -not $reply.continuationEnabled) 'Power preference and grants did not round-trip independently.'
+            }
+            Check ($stale.error.code -ceq 'config.revision_conflict' -and (Schedule-And-Grants $actualPlan) -ceq $unchanged -and
+                (Get-FileHash -LiteralPath $config).Hash -ceq $currentHash -and (Calls) -ceq $beforePower) 'Power edit altered the plan/grants, accepted a stale revision, or contacted the provider.'
+            $rev = $next
+        }
+        Write-Host 'PASS isolated keep-awake show/on/off, persisted CAS revisions, stale writes refused, no plan/grant/provider changes.'
+    }
     Check (@(Get-ChildItem -LiteralPath $codexHome -Force).Count -eq 0 -and @(Get-ChildItem -LiteralPath $work -Force).Count -eq 0) 'Unexpected account or working-directory files.'
 
     if ($Automation) { & (Join-Path $PSScriptRoot 'test_windows_automation.ps1') }

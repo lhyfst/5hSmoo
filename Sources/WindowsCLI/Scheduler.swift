@@ -48,15 +48,17 @@ func runWindowsScheduler(_ arguments: [String]) throws -> Reply {
     guard arguments == ["run"] else { throw CLIError.unexpected }
     #if os(Windows)
     guard hostConnected() else { throw CLIError(2, "scheduler.no_host", tr("调度器由运行中的托盘应用管理。", "The running tray app manages the scheduler.")) }
-    let store = try makeStore(), action = WorkerAction(), observation = WorkerAction()
+    let store = try makeStore(), action = WorkerAction(), observation = WorkerAction(), idleSleep = WindowsIdleSleep()
     var clock = OpeningClock(), lease: ExclusiveFileLock?, lastObservation = Date.distantPast
     while hostConnected() {
         let now = Date()
+        var activePowerConfig: AppConfig? // nil on every path without a live, authorized scheduling lease.
         if let config = try? store.load() {
             let grants = store.windowsGrants(for: config)
             if grants.opening && SendGate.ruleBlock(config: config, now: now, ledgerCorrupt: false) == nil {
                 if lease == nil { lease = ExclusiveFileLock.tryAcquire(at: store.directory.appendingPathComponent(".windows-scheduler.lock")) }
                 if lease != nil {
+                    activePowerConfig = config
                     let target = clock.tick(at: now, revision: config.revision, config: config)
                     if let target {
                         // Keep the parent/pipe and the concrete occurrence live through the two preflight reads and through queue hand-off.
@@ -80,10 +82,14 @@ func runWindowsScheduler(_ arguments: [String]) throws -> Reply {
                         observation.submit { observeExhaustion(store: store, config: config) }
                     }
                 } else { clock = OpeningClock() }
-            } else { clock = OpeningClock(); lease = nil; lastObservation = .distantPast }
-        } else { clock = OpeningClock(); lease = nil }
+            } else { clock = OpeningClock(); lastObservation = .distantPast }
+        } else { clock = OpeningClock() }
+        guard hostConnected() else { break }
+        idleSleep.reconcile(activeConfig: activePowerConfig, store: store, at: now)
+        if activePowerConfig == nil { lease = nil } // Release the power request before another worker can own the lease.
         Thread.sleep(forTimeInterval: 1)
     }
+    idleSleep.stop() // Do not keep the PC awake while waiting for a pending Codex action to finish.
     action.finish(); observation.finish()
     LiveThreadGateway.finishOwnedSessions()
     lease?.release()

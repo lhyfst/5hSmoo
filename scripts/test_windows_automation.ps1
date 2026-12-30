@@ -159,7 +159,18 @@ foreach ($mode in $worlds.Keys) {
         Check ($l.records.Count -eq 1 -and $r.threadId -ceq '01234567-89ab-4cde-8fab-0123456789ab' -and $r.failedTurnId -ceq 'quota-interrupted' -and $r.status -ceq $expected) "Wrong original turn/continuation outcome: $mode"
         if ($mode -eq 'turn') { Check ($r.newTurnId -ceq 'accepted-turn' -and $l.lastRun.started -eq 1) 'Accepted turn not recorded.' }
         if ($mode -eq 'queue') { Check ($r.note -ceq 'queued' -and $l.lastRun.started -eq 0) 'Queue receipt was reported as started.' }
-        $off=Invoke-Local $c @('continue','off','--expect-revision','3'); Check ($off.openingEnabled -and -not $off.continuationEnabled -and $off.revision -eq 4) 'Disabling continuation changed the opening grant.'
+        $grantRev=3
+        if ($hasScheduleParity -and $mode -eq 'turn') {
+            # Workers have exited. Reuse this fixture's existing genuine CLI grants; don't create/fake any for the power test.
+            foreach ($action in 'on','off') {
+                $power=Invoke-Local $c @('settings','keep-awake',$action,'--expect-revision',"$grantRev"); $grantRev++
+                $saved=Invoke-Local $c @('plan','show')
+                Check ($power.revision -eq $grantRev -and $power.keepAwakeOnAC -eq ($action -ceq 'on') -and $saved.revision -eq $grantRev -and
+                    $saved.openingEnabled -and $saved.continuationEnabled -and ($saved.profiles[0].continueAt -join ',') -ceq $t -and
+                    ($saved.windows.start -join ',') -ceq $t -and @(Traces $c).Count -eq $ev.Count) 'Power preference disturbed existing grants/plan or contacted the synthetic provider.'
+            }
+        }
+        $off=Invoke-Local $c @('continue','off','--expect-revision',"$grantRev"); Check ($off.openingEnabled -and -not $off.continuationEnabled -and $off.revision -eq ($grantRev+1)) 'Disabling continuation changed the opening grant.'
     }
     foreach ($f in [IO.Directory]::GetFiles($c.QWS_HOME,'*',[IO.SearchOption]::AllDirectories)) {
         Check (-not [IO.File]::ReadAllText($f).Contains('SMOO_FIXTURE_PRIVATE')) 'Private account/provider text leaked into state.'
