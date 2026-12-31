@@ -173,6 +173,10 @@ struct StatsView: View {
         // One slot per quota period, not per calendar day. Keep internal gaps but omit leading padding.
         let weeks = Array(s.weeks.drop(while: { $0.usedPercent == nil }))
         let ticks = weeks.indices.filter { weeks.count <= 6 || (weeks.count - 1 - $0).isMultiple(of: 2) }
+        // Place labels away from the middle gridline, reserving room only near the outer edges.
+        let peaks = weeks.compactMap(\.usedPercent)
+        let lowerInset: CGFloat = peaks.contains { $0 < 22 } ? 18 : 0
+        let upperInset: CGFloat = peaks.contains { $0 > 78 } ? 18 : 0
         return VStack(alignment: .leading, spacing: 6) {
             Text(tr("每周额度利用率", "Weekly quota utilization")).font(.system(size: 13, weight: .semibold))
             Text(tr("每个周期观测到的最高用量", "Highest observed use per period")).font(.caption2).foregroundStyle(.secondary)
@@ -191,17 +195,16 @@ struct StatsView: View {
                                 .foregroundStyle(w.inProgress ? Palette.workStroke.opacity(0.45) : Palette.workStroke)
                                 .accessibilityLabel(Text(format(w.weekStart, "M/d HH:mm")))
                                 .accessibilityValue(Text(percentText(peak)))
-                                .annotation(position: peak >= 85 ? .bottom : .top, spacing: 3) {
+                                .annotation(position: peak < 50 ? .bottom : .top, spacing: 3) {
                                     Text(percentText(peak)).font(.system(size: 9).monospacedDigit())
                                         .foregroundStyle(.secondary).fixedSize()
-                                        .padding(.horizontal, 1).background(Color(nsColor: .controlBackgroundColor))
                                         .help(weeklyDetail(w))
                                 }
                         }
                     }
                 }
                 .chartXScale(domain: -0.5...(Double(weeks.count) - 0.5))
-                .chartYScale(domain: 0...100)
+                .chartYScale(domain: 0...100, range: .plotDimension(startPadding: lowerInset, endPadding: upperInset))
                 .chartYAxis { AxisMarks(values: [0, 50, 100]) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") } } }
                 .chartXAxis {
                     AxisMarks(values: ticks) { v in

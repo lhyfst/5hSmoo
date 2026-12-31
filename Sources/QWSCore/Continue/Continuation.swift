@@ -36,9 +36,17 @@ public struct ThreadCandidate: Equatable, Sendable {
 
 /// A verified recovery of the short window: the old window ended and quota is usable again (fresh reading).
 public struct RecoveryEvent: Equatable, Sendable {
-    /// When the window actually ended (the trusted `resetsAt` of the exhausted window).
+    /// This is an authorization check, not the wider tolerance used to draw usage charts.
+    static let resetTolerance: TimeInterval = 5
+
+    /// Compare every sample against one endpoint; pairwise chaining would widen the band.
+    static func resetBand(endingAt end: Date) -> ClosedRange<Date> {
+        end.addingTimeInterval(-resetTolerance)...end
+    }
+
+    /// Earliest reported end in this window. Jitter must not extend consent, age or interruption cutoffs.
     public var recoveredAt: Date
-    /// The `resetsAt` of the window that ran out (identifies this recovery; the same event is never processed twice).
+    /// Latest reported end, which must already have passed. Also preserves the legacy ledger key.
     public var exhaustedWindowReset: Date
     public var accountTag: String
 
@@ -135,8 +143,27 @@ public struct ContinuationLedger: Codable, Equatable, Sendable {
 
     public init() {}
 
+    private static func recoveryKey(account: String, reset: Date) -> String {
+        "\(account)|\(Int(reset.timeIntervalSince1970 / 60))"
+    }
+
     public static func recoveryKey(_ e: RecoveryEvent) -> String {
-        "\(e.accountTag)|\(Int(e.exhaustedWindowReset.timeIntervalSince1970 / 60))"
+        recoveryKey(account: e.accountTag, reset: e.exhaustedWindowReset)
+    }
+
+    /// Older ledgers store whole minutes. Only consult a neighbouring key if the jitter band crosses it.
+    public func hasProcessed(_ recovery: RecoveryEvent) -> Bool {
+        let jitter = RecoveryEvent.resetTolerance
+        return [0, -jitter, jitter].contains { offset in
+            let reset = recovery.exhaustedWindowReset.addingTimeInterval(offset)
+            return processedRecoveries.contains(Self.recoveryKey(account: recovery.accountTag, reset: reset))
+        }
+    }
+
+    public mutating func markProcessed(_ recovery: RecoveryEvent) {
+        guard !hasProcessed(recovery) else { return }
+        processedRecoveries.append(Self.recoveryKey(recovery))
+        if processedRecoveries.count > 200 { processedRecoveries.removeFirst(processedRecoveries.count - 200) }
     }
 
     /// Refused attempts for one interrupted turn (nothing started). Retried on later checks up to `maxRefusals`.
@@ -225,7 +252,8 @@ public enum ContinuationPlanner {
     public static func plan(candidates: [ThreadCandidate], recovery: RecoveryEvent, asOf: Date? = nil, lookBackHours: Int,
                             evidence: [ExhaustionEvidence], ledger: ContinuationLedger) -> [Decision] {
         let hours = min(maxHours, max(minHours, lookBackHours))
-        let from = (asOf ?? recovery.recoveredAt).addingTimeInterval(-Double(hours) * 3600)
+        let from = (asOf ?? recovery.exhaustedWindowReset).addingTimeInterval(-Double(hours) * 3600)
+        let band = RecoveryEvent.resetBand(endingAt: recovery.exhaustedWindowReset)
         var out: [Decision] = []
         var usedWorkspaces = Set<String>()
         // Most recent interruption first, so a workspace conflict keeps the latest task.
@@ -251,12 +279,15 @@ public enum ContinuationPlanner {
             }
             // Attribution: the same identity's 5-hour window was seen exhausted around the interruption, with weekly
             // room left (otherwise it was the weekly limit, which this recovery does not lift).
-            let matches = evidence.filter { e in
-                e.accountTag == recovery.accountTag && e.windowReset == recovery.exhaustedWindowReset
-                    && ended < e.windowReset && e.windowReset.timeIntervalSince(ended) <= 5 * 3600
-                    && abs(e.seenAt.timeIntervalSince(ended)) <= 15 * 60
+            let nearby = evidence.filter { e in
+                e.accountTag == recovery.accountTag && abs(e.seenAt.timeIntervalSince(ended)) <= 15 * 60
             }
-            guard !matches.isEmpty else { skip("continue.no_evidence"); continue }
+            guard !nearby.isEmpty else { skip("continue.no_evidence"); continue }
+            let matches = nearby.filter { band.contains($0.windowReset) }
+            guard !matches.isEmpty, matches.allSatisfy({ ended < $0.windowReset }),
+                  recovery.exhaustedWindowReset.timeIntervalSince(ended) <= 5 * 3600 else {
+                skip("continue.reset_mismatch"); continue
+            }
             guard matches.allSatisfy(\.weeklyHadRoom) else { skip("continue.weekly_limit"); continue }
             if let cwd = c.cwd {
                 #if os(Windows)
@@ -279,11 +310,15 @@ public enum ContinuationPlanner {
               current.pool == nil || current.pool == "codex",
               let short = current.short, short.windowMinutes == 300, short.usedPercent < 99.5, !current.limitReached,
               let weekly = current.weekly, weekly.usedPercent < 99.5 else { return nil }
-        // The most recent exhausted window of this identity that has already ended.
-        guard let e = evidence.filter({ $0.accountTag == tag && $0.windowReset <= current.readAt }).max(by: { $0.windowReset < $1.windowReset }),
-              current.readAt.timeIntervalSince(e.windowReset) <= 12 * 3600 else { return nil }
         if let p = previous, p.accountTag != tag { return nil }
-        return RecoveryEvent(recoveredAt: e.windowReset, exhaustedWindowReset: e.windowReset, accountTag: tag)
+        // Wait for every reported end of the latest window, but never use a late outlier to
+        // make a pre-consent or stale recovery eligible. Keep the individual observations intact.
+        let resets = evidence.lazy.filter { $0.accountTag == tag && $0.seenAt <= current.readAt }.map(\.windowReset)
+        guard let latest = resets.max(), latest <= current.readAt else { return nil }
+        let band = RecoveryEvent.resetBand(endingAt: latest)
+        guard let earliest = resets.filter(band.contains).min(),
+              current.readAt.timeIntervalSince(earliest) <= 12 * 3600 else { return nil }
+        return RecoveryEvent(recoveredAt: earliest, exhaustedWindowReset: latest, accountTag: tag)
     }
 }
 

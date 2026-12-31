@@ -86,6 +86,153 @@ final class ContinuationTests: XCTestCase {
                               now: { w.now }, sleep: { w.advance($0) }).run(trigger: trigger, dryRun: dryRun)
     }
 
+    private func appendExhaustion(seen: Date, reset: Date, weekly: Double = 40) throws {
+        let reading = QuotaReading(readAt: seen,
+            short: WindowReading(usedPercent: 100, windowMinutes: 300, resetsAt: reset),
+            weekly: WindowReading(usedPercent: weekly, windowMinutes: 10_080, resetsAt: at(0, day: 9)),
+            ordinaryUsageAllowed: false, limitReached: true, planType: "plus", accountType: "chatgpt",
+            accountTag: "acct", pool: "codex")
+        try store.appendHistory(HistorySample(reading: reading, strategy: "targets", paused: false))
+    }
+
+    func testMarkedEveningOpeningContinuesDespiteThreeSecondResetJitter() throws {
+        try store.update(by: "test") {
+            var profile = RefreshProfile.standardDay(name: "Evening")
+            profile.continueAt = [LocalTime(20)]
+            $0.upsertProfile(profile, activate: true)
+        }
+        let stop = at(17, 40, day: 5)
+        let reset = at(20, 1, day: 5).addingTimeInterval(58)
+        // Six synthetic readings within 15 minutes, one outlier outside it, then 48 normal readings.
+        for minute in [1, 3, 6, 9, 12, 14] {
+            try appendExhaustion(seen: stop.addingTimeInterval(Double(minute) * 60), reset: reset)
+        }
+        try appendExhaustion(seen: stop.addingTimeInterval(16 * 60), reset: reset.addingTimeInterval(3))
+        for i in 0..<48 {
+            try appendExhaustion(seen: at(18, 3, day: 5).addingTimeInterval(Double(i) * 149), reset: reset)
+        }
+        let gateway = FakeGateway([interrupted("evening", at: stop)])
+        world.now = at(20, 2, day: 5).addingTimeInterval(5)
+        let attempt = try XCTUnwrap(dispatch(gateway).attempt)
+        XCTAssertEqual(attempt.reasonCode, AnchorAttempt.continuationReason)
+        XCTAssertEqual(attempt.targetAt, at(1, day: 6))
+        XCTAssertEqual(gateway.started.map(\.0), ["evening"])
+        XCTAssertEqual(sender.sends, 0)
+        let ledger = try store.loadContinuationLedgerChecked()
+        XCTAssertEqual(ledger.records.map(\.status), [.started])
+        XCTAssertEqual(ledger.lastRun?.started, 1)
+        XCTAssertEqual(ledger.processedRecoveries.count, 1)
+    }
+
+    func testLegacyRecoveryMinuteOnEitherSideOfMidnightIsNotReprocessed() throws {
+        let midnight = at(0, day: 6)
+        for shift in [-2.0, 1.0] {
+            try setUpWithError()
+            let reset = midnight.addingTimeInterval(shift)
+            let old = midnight.addingTimeInterval(shift < 0 ? 1 : -2)
+            let stopped = at(23, 30, day: 5)
+            try appendExhaustion(seen: stopped, reset: reset)
+            let key = "acct|\(Int(old.timeIntervalSince1970 / 60))"
+            try store.updateContinuationLedger { $0.processedRecoveries = [key] }
+            store = ConfigStore(directory: dir)
+            world.now = at(6, day: 6)
+            let g = FakeGateway([interrupted("already-checked", at: stopped)])
+            XCTAssertEqual(dispatch(g).attempt?.reasonCode, "targets.anchor_on_time")
+            XCTAssertTrue(g.started.isEmpty)
+            XCTAssertEqual(sender.sends, 1, "this separate scheduled opening remains eligible for an ordinary request")
+            let ledger = try store.loadContinuationLedgerChecked()
+            XCTAssertEqual(ledger.processedRecoveries, [key])
+            XCTAssertNil(ledger.lastRun, "do not scan the same recovery twice")
+        }
+    }
+
+    func testJitterCannotMoveConsentOrMaskWeeklyExhaustion() throws {
+        let stop = at(2, day: 5), reset = at(3, day: 5)
+        // Only the earlier timestamp carries the weekly veto; selecting the latest alone would resume.
+        try appendExhaustion(seen: stop.addingTimeInterval(60), reset: reset.addingTimeInterval(-3), weekly: 100)
+        let g = FakeGateway([interrupted("blocked", at: stop)])
+        XCTAssertEqual(dispatch(g).attempt?.reasonCode, "targets.anchor_on_time")
+        XCTAssertEqual(store.loadContinuationLedger().lastRun?.skipped.map(\.code), ["continue.weekly_limit"])
+        XCTAssertTrue(g.started.isEmpty)
+        XCTAssertEqual(sender.sends, 1)
+
+        try setUpWithError()
+        try appendExhaustion(seen: stop, reset: reset.addingTimeInterval(3))
+        try store.update(by: "test") { $0.automation.autoContinueSince = reset.addingTimeInterval(1) }
+        XCTAssertEqual(dispatch(g).attempt?.reasonCode, "targets.anchor_on_time")
+        XCTAssertNil(store.loadContinuationLedger().lastRun, "uncertain reset straddles consent")
+        XCTAssertTrue(g.started.isEmpty)
+        XCTAssertEqual(sender.sends, 1)
+    }
+
+    func testJitterGroupDoesNotChainExtendOrPassBeforeLatestReset() throws {
+        let stop = at(2, day: 5), reset = at(3, day: 5)
+        let evidence = [0.0, 5, 10].map { offset in
+            ExhaustionEvidence(accountTag: "acct", windowReset: reset.addingTimeInterval(offset),
+                               seenAt: offset == 0 ? stop : stop.addingTimeInterval(901), weeklyHadRoom: true)
+        }
+        var idle = world.reading().reading
+        idle.readAt = reset.addingTimeInterval(8)
+        XCTAssertNil(ContinuationPlanner.recovery(previous: nil, current: idle, evidence: evidence))
+        idle.readAt = reset.addingTimeInterval(30)
+        let recovery = try XCTUnwrap(ContinuationPlanner.recovery(previous: nil, current: idle, evidence: evidence.reversed()))
+        XCTAssertEqual(recovery.recoveredAt, reset.addingTimeInterval(5))
+        let c = interrupted("test", at: stop)
+        func decision(_ readings: [ExhaustionEvidence]) -> [ContinuationPlanner.Decision] {
+            ContinuationPlanner.plan(candidates: [c], recovery: recovery, asOf: idle.readAt, lookBackHours: 24,
+                                     evidence: readings, ledger: .init())
+        }
+        XCTAssertEqual(decision(evidence), [.skip(c, code: "continue.reset_mismatch")])
+        var near = evidence[1]
+        near.seenAt = stop.addingTimeInterval(900)
+        XCTAssertEqual(decision([near]), [.start(c)], "both inclusive limits: five seconds and fifteen minutes")
+        near.accountTag = "other"
+        XCTAssertEqual(decision([near]), [.skip(c, code: "continue.no_evidence")])
+        XCTAssertEqual(decision([evidence[1]]), [.skip(c, code: "continue.no_evidence")])
+        idle.readAt = reset.addingTimeInterval(12 * 3600 + 6)
+        XCTAssertNil(ContinuationPlanner.recovery(previous: nil, current: idle, evidence: evidence))
+    }
+
+    func testJitterDoesNotPromoteUnrelatedReadingsOrWeakenFiveHourBoundary() throws {
+        let valid = try XCTUnwrap(store.loadHistory().first)
+        var differentPool = valid, differentWindow = valid, differentAccount = valid, notExhausted = valid
+        differentPool.reading.pool = "other"
+        differentWindow.reading.short?.windowMinutes = 60
+        differentAccount.reading.accountTag = "other"
+        notExhausted.reading.short?.usedPercent = 99
+        let unrelated = [differentPool, differentWindow, differentAccount, notExhausted]
+        XCTAssertTrue(ExhaustionEvidence.from(history: unrelated, accountTag: "acct").isEmpty)
+
+        let end = at(3, day: 5), stop = end.addingTimeInterval(-5 * 3600)
+        let c = interrupted("outside", at: stop)
+        let evidence = [0.0, 3].map { offset in
+            ExhaustionEvidence(accountTag: "acct", windowReset: end.addingTimeInterval(offset),
+                               seenAt: stop.addingTimeInterval(60), weeklyHadRoom: true)
+        }
+        let idle = world.reading().reading
+        let recovery = try XCTUnwrap(ContinuationPlanner.recovery(previous: nil, current: idle, evidence: evidence))
+        let late = interrupted("late", at: end.addingTimeInterval(1))
+        XCTAssertEqual(ContinuationPlanner.plan(candidates: [c, late], recovery: recovery, asOf: idle.readAt,
+                                                lookBackHours: 24, evidence: evidence, ledger: .init()),
+                       [.skip(late, code: "continue.outside_window"), .skip(c, code: "continue.reset_mismatch")])
+    }
+
+    func testRecoveryKeysDoNotCollapseOtherAccountsOrIndependentWindows() {
+        let boundary = at(3, day: 5)
+        func recovery(_ offset: Double, account: String = "acct") -> RecoveryEvent {
+            let time = boundary.addingTimeInterval(offset)
+            return RecoveryEvent(recoveredAt: time, exhaustedWindowReset: time, accountTag: account)
+        }
+        var ledger = ContinuationLedger()
+        ledger.markProcessed(recovery(-2))
+        ledger.markProcessed(recovery(1))
+        XCTAssertEqual(ledger.processedRecoveries.count, 1)
+        XCTAssertTrue(ledger.hasProcessed(recovery(1)))
+        XCTAssertFalse(ledger.hasProcessed(recovery(1, account: "other")))
+        XCTAssertFalse(ledger.hasProcessed(recovery(30)))
+        XCTAssertFalse(ledger.hasProcessed(recovery(5 * 3600)))
+    }
+
     func testUnrelatedWakeCannotConsumeTonightsMarkedOpening() throws {
         try store.update(by: "test") {
             $0.upsertProfile(RefreshProfile(name: "Evening", workBlocks: [FocusBlock(start: LocalTime(8), end: LocalTime(12))],
@@ -409,7 +556,9 @@ final class ContinuationTests: XCTestCase {
         var distant = evidence; distant.seenAt = end.addingTimeInterval(-3600)
         var wrong = evidence; wrong.accountTag = "other"
         var weekly = evidence; weekly.weeklyHadRoom = false
-        for sample in [old, distant, wrong] {
+        XCTAssertEqual(ContinuationPlanner.plan(candidates: [c], recovery: recovery, lookBackHours: 24, evidence: [old], ledger: .init()),
+                       [.skip(c, code: "continue.reset_mismatch")])
+        for sample in [distant, wrong] {
             XCTAssertEqual(ContinuationPlanner.plan(candidates: [c], recovery: recovery, lookBackHours: 24, evidence: [sample], ledger: .init()),
                            [.skip(c, code: "continue.no_evidence")])
         }

@@ -65,8 +65,7 @@ struct ContinuationRunner {
         let evidence = ExhaustionEvidence.from(history: history, accountTag: tag)
         guard let recovery = ContinuationPlanner.recovery(previous: nil, current: idle, evidence: evidence),
               let enabledAt = config.automation.autoContinueSince, recovery.recoveredAt >= enabledAt else { return ordinaryIfSafe() }
-        let key = ContinuationLedger.recoveryKey(recovery)
-        guard !ledger.processedRecoveries.contains(key) else { return ordinaryIfSafe() }
+        guard !ledger.hasProcessed(recovery) else { return ordinaryIfSafe() }
         let hours = config.automation.autoContinueHours
         let since = now().addingTimeInterval(-Double(hours) * 3600)
         let listed: (threads: [ThreadCandidate], incomplete: Bool)
@@ -140,8 +139,7 @@ struct ContinuationRunner {
                                   skipped: skipped, coveredHours: covered, scanIncomplete: listed.incomplete)
         do {
             try store.updateContinuationLedger {
-                if started > 0 || uncertain || (blocked == nil && !refused && !listed.incomplete) { $0.processedRecoveries.append(key) }
-                if $0.processedRecoveries.count > 200 { $0.processedRecoveries.removeFirst($0.processedRecoveries.count - 200) }
+                if started > 0 || uncertain || (blocked == nil && !refused && !listed.incomplete) { $0.markProcessed(recovery) }
                 $0.lastRun = run
             }
         } catch { blocked = ledgerError }
