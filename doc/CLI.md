@@ -128,7 +128,7 @@ smoo plan recommend --habit --habit-scope work --blocks 09:00-13:00 --days 14 --
 
 | Command / 命令 | Effect / 说明 |
 |---|---|
-| `stats [--weeks N]` | Weekly utilization and five-hour window statistics from local readings. Default 8 weeks, clamped to 1–52. 本地历史统计，不是账户完整用量。 |
+| `stats [--weeks N]` | Observed peaks per weekly quota period and five-hour window statistics. Default 8 periods, clamped to 1–52. `isLowerBound` in JSON flags incomplete coverage near the end. 周用量是每个额度周期观测到的最高值，不是账户结算值。`isLowerBound` 表示周期末读数不完整。 |
 | `usage [--weeks N] [--slot M]` | Average intensity by time of day. Default 4 weeks (clamped to 1–12); slot length **15, 30 or 60** minutes (default 30). `windowsPerHour: 1` means one window's worth used per hour, not one opening per hour; check `observed` for coverage. 没有读数不等于没有使用。 |
 | `log [--tail N] [--kind KIND]` | Filter local events by kind, then take the last N (default 40, minimum 1). Kinds include `anchor`, `decision`, `power`, `read`, `notice`, `config`. 按类型过滤后取最近 N 条。 |
 | `repair ledger` | Only for a damaged opening ledger: moves it aside, preserves the original, and removes that block on future checks. Healthy ledger: no change. 只修复损坏的开窗记录；不授予新权限。 |

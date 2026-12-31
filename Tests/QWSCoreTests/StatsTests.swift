@@ -79,7 +79,103 @@ final class StatsTests: XCTestCase {
         XCTAssertEqual(s.weeks[2].usedPercent, 0)
         XCTAssertTrue(s.weeks[2].inProgress)
         XCTAssertFalse(s.weeks[2].endedEarly)
-        XCTAssertTrue(s.summaryText(calendar: cal).contains("≥16%（12-22 提前重置）"))
+        let summary = s.summaryText(calendar: cal)
+        XCTAssertTrue(summary.contains("16%（12-22 提前重置）"))
+        XCTAssertTrue(summary.contains("观测峰值"))
+        XCTAssertFalse(summary.contains("≥16%"))
+    }
+
+    func testWeeklyPeakClosesAtObservedRecoveryBeforeLaterUse() throws {
+        let last = d(2027, 2, 10, 9, 10), zero = d(2027, 2, 10, 9, 20), start = d(2027, 2, 10, 11)
+        let week = WeeklyRecovery.period
+        let history = [sample(last, weeklyUsed: 52, weeklyResets: d(2027, 2, 15)),
+                       sample(zero, weeklyUsed: 0, weeklyResets: zero.addingTimeInterval(week)),
+                       sample(zero.addingTimeInterval(600), weeklyUsed: 0, weeklyResets: zero.addingTimeInterval(week + 600)),
+                       sample(start.addingTimeInterval(1200), weeklyUsed: 3, weeklyResets: start.addingTimeInterval(week))]
+        for now in [zero, start.addingTimeInterval(1800)] {
+            let s = StatsCalculator.compute(samples: history.reversed(), plan: Plan(), now: now, calendar: cal)
+            let observed = s.weeks.filter { $0.usedPercent != nil }
+            let previous = try XCTUnwrap(observed.first)
+            XCTAssertEqual(previous.weekEnd, zero)
+            XCTAssertFalse(previous.isLowerBound, "idle time after recovery is covered, not a missing tail")
+            XCTAssertTrue(previous.endedEarly)
+            XCTAssertEqual(observed.map(\.usedPercent), now == zero ? [52] : [52, 3])
+            XCTAssertEqual(s.currentWeek?.weekStart, now == zero ? nil : start)
+        }
+    }
+
+    func testWeeklyPeakKeepsCoverageFlagAcrossGenuineGap() throws {
+        let last = d(2027, 2, 10, 1), zero = d(2027, 2, 10, 11)
+        let s = StatsCalculator.compute(samples: [sample(last, weeklyUsed: 23, weeklyResets: d(2027, 2, 15)),
+                                                  sample(zero, weeklyUsed: 0, weeklyResets: zero.addingTimeInterval(WeeklyRecovery.period))],
+                                        plan: Plan(), now: zero, calendar: cal)
+        let observed = try XCTUnwrap(s.weeks.last)
+        XCTAssertEqual(observed.weekEnd, zero)
+        XCTAssertTrue(observed.isLowerBound)
+        XCTAssertEqual(observed.usedPercent, 23)
+        XCTAssertFalse(s.summaryText(calendar: cal).contains("≥23%"))
+    }
+
+    func testMovingDeadlineWithoutRecoveryIsNotAnotherWeeklyPeriod() {
+        let first = d(2027, 2, 10, 9), reset = d(2027, 2, 15)
+        let history = [sample(first, weeklyUsed: 35, weeklyResets: reset),
+                       sample(first.addingTimeInterval(600), weeklyUsed: 39, weeklyResets: reset.addingTimeInterval(7200)),
+                       sample(first.addingTimeInterval(1200), weeklyUsed: 36, weeklyResets: reset.addingTimeInterval(3600))]
+        let s = StatsCalculator.compute(samples: history, plan: Plan(), now: first.addingTimeInterval(1800), calendar: cal)
+        XCTAssertEqual(s.weeks.compactMap(\.usedPercent), [39])
+        XCTAssertEqual(s.currentWeek?.sampleCount, 3)
+        XCTAssertEqual(s.currentWeek?.weekEnd, reset.addingTimeInterval(3600))
+        XCTAssertEqual(s.currentWeeklyReset, .fixed(reset.addingTimeInterval(3600)))
+    }
+
+    func testConsecutiveEarlyRecoveriesStaySeparateWithoutReplayingRetiredSamples() {
+        let week = WeeklyRecovery.period
+        let start = d(2027, 2, 1, 8)
+        var history: [HistorySample] = []
+        let peaks = [45.0, 19, 31, 49, 26, 35]
+        for (index, peak) in peaks.enumerated() {
+            let base = start.addingTimeInterval(Double(index) * 86_400)
+            let end = base.addingTimeInterval(week)
+            let zero = base.addingTimeInterval(22 * 3600)
+            history.append(sample(base.addingTimeInterval(1800), weeklyUsed: 1, weeklyResets: end))
+            if index > 0 {
+                history.append(sample(base.addingTimeInterval(1900), weeklyUsed: 98, weeklyResets: end.addingTimeInterval(-86_400)))
+            }
+            history.append(sample(zero.addingTimeInterval(-600), weeklyUsed: peak, weeklyResets: end))
+            if index + 1 < peaks.count {
+                history.append(sample(zero, weeklyUsed: 0, weeklyResets: zero.addingTimeInterval(week)))
+            }
+        }
+        let s = StatsCalculator.compute(samples: history, plan: Plan(), now: d(2027, 2, 7, 7), calendar: cal)
+        let observed = s.weeks.filter { $0.usedPercent != nil }
+        XCTAssertEqual(observed.compactMap(\.usedPercent), peaks)
+        XCTAssertTrue(observed.dropLast().allSatisfy { $0.endedEarly && !$0.isLowerBound })
+        XCTAssertEqual(s.currentWeek?.usedPercent, peaks.last)
+        XCTAssertEqual(observed.dropLast().map(\.weekEnd), WeeklyRecovery.events(in: history).map(\.time))
+    }
+
+    func testZeroWithUnknownDeadlineClosesOldPeriodWithoutInventingANewOne() {
+        let t = d(2027, 2, 10, 9), zero = t.addingTimeInterval(600)
+        let history = [sample(t, weeklyUsed: 37, weeklyResets: d(2027, 2, 15)), sample(zero, weeklyUsed: 0)]
+        let s = StatsCalculator.compute(samples: history, plan: Plan(), now: zero, calendar: cal)
+        XCTAssertNil(s.currentWeek)
+        XCTAssertNil(s.currentWeeklyReset)
+        XCTAssertEqual(s.weeks.last?.weekEnd, zero)
+        XCTAssertEqual(s.weeks.compactMap(\.usedPercent), [37])
+    }
+
+    func testFixedZeroPeriodSurvivesFloatingIntervalAndNewAnchor() {
+        let first = d(2027, 2, 10, 8), zero = d(2027, 2, 11, 8), next = d(2027, 2, 11, 9)
+        let week = WeeklyRecovery.period
+        let history = [sample(first, weeklyUsed: 0, weeklyResets: first.addingTimeInterval(week - 1800)),
+                       sample(zero, weeklyUsed: 0, weeklyResets: zero.addingTimeInterval(week)),
+                       sample(zero.addingTimeInterval(600), weeklyUsed: 0, weeklyResets: zero.addingTimeInterval(week + 600)),
+                       sample(next, weeklyUsed: 15, weeklyResets: next.addingTimeInterval(week))]
+        let s = StatsCalculator.compute(samples: history, plan: Plan(), now: next, weeksToShow: 2, calendar: cal)
+        XCTAssertEqual(s.weeks.compactMap(\.usedPercent), [0, 15])
+        XCTAssertEqual(s.weeks.first?.weekEnd, zero)
+        XCTAssertEqual(s.currentWeek?.weekStart, next)
+        XCTAssertTrue(WeeklyRecovery.events(in: history).isEmpty, "do not invent a usage drop for the day chart")
     }
 
     func testGapBetweenPeriodsIsPlaceholder() {

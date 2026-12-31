@@ -8,8 +8,7 @@ public struct WeeklyStat: Codable, Equatable, Sendable {
     /// True when the last reading came more than an hour before the reset, so the real figure may be higher.
     public var isLowerBound: Bool
     public var inProgress: Bool
-    /// The period was cut short: a new weekly period started before this one's announced reset.
-    /// `weekEnd` is then the start of the next period.
+    /// Recovery was observed before the announced deadline. `weekEnd` can precede the next first use.
     public var endedEarly: Bool
     public var sampleCount: Int
     public var coverageDays: Int
@@ -90,41 +89,23 @@ public enum StatsCalculator {
         guard !samples.isEmpty else { return snapshot }
 
         // MARK: Weekly periods
-        // A period ends at the provider's weekly resetsAt and nominally lasts 7 days. Periods are NOT a fixed grid:
-        // observed 2026-12-22, a period ended before its announced reset and the next one was anchored by the first
-        // counted request (weekly resetsAt = that request + 7 d, same second as the 5 h window). So periods are built
-        // from the observed resetsAt values; a period cut short by the next one is marked `endedEarly`.
-
         let step = WeeklyRecovery.period
-        let fixedSamples = samples.filter {
-            if case .fixed = $0.reading.weeklyResetEvidence { return true }
-            return false
-        }
+        var periods = WeeklyRecovery.periods(in: samples)
         if let latest = samples.last(where: { $0.reading.weekly != nil })?.reading,
-           let reportedEnd = latest.weekly?.resetsAt, reportedEnd > now, latest.weeklyResetEvidence != .unknown {
-            snapshot.currentWeeklyReset = latest.weeklyResetEvidence
+           let reportedEnd = latest.weekly?.resetsAt, reportedEnd > now {
+            switch latest.weeklyResetEvidence {
+            case .floating: snapshot.currentWeeklyReset = .floating
+            case .fixed:
+                if let active = periods.last, active.recovery == nil, active.deadline > now {
+                    snapshot.currentWeeklyReset = .fixed(active.deadline)
+                }
+            case .unknown: break
+            }
         }
-        // Readings right around a reset can report a reset time a few minutes apart (observed 12-26: 06:54, 06:59,
-        // 07:00); they belong to one period. Merge reset times within 15 minutes, keyed by the latest of them.
-        var weeklyGroups: [Int: [HistorySample]] = [:]
-        let rawEnds = Set(fixedSamples.compactMap { $0.reading.weekly?.resetsAt.map { Int($0.timeIntervalSince1970 / 60) } }).sorted()
-        var canonical: [Int: Int] = [:]
-        var cluster: [Int] = []
-        func flush() { if let last = cluster.last { for k in cluster { canonical[k] = last } }; cluster = [] }
-        for k in rawEnds {
-            if let prev = cluster.last, k - prev > 15 { flush() }
-            cluster.append(k)
-        }
-        flush()
-        for s in fixedSamples {
-            guard let w = s.reading.weekly, let resets = w.resetsAt else { continue }
-            let key = Int(resets.timeIntervalSince1970 / 60)
-            weeklyGroups[canonical[key] ?? key, default: []].append(s)
-        }
-        var ends = weeklyGroups.keys.sorted().map { Date(timeIntervalSince1970: Double($0) * 60) }
-        if let lastEnd = ends.last, now >= lastEnd, snapshot.currentWeeklyReset != .floating {
-            // The latest period has ended and the next one has no reading yet: project it so "本周" is not stale.
-            ends.append(lastEnd.addingTimeInterval(((now.timeIntervalSince(lastEnd) / step).rounded(.down) + 1) * step))
+        if let lastEnd = periods.last?.deadline, now >= lastEnd, snapshot.currentWeeklyReset != .floating {
+            // Project an empty current slot, never a reading or a known reset time.
+            let elapsed = (now.timeIntervalSince(lastEnd) / step).rounded(.down)
+            periods.append(.init(start: lastEnd.addingTimeInterval(elapsed * step), deadline: lastEnd.addingTimeInterval((elapsed + 1) * step)))
         }
         func placeholder(_ start: Date) -> WeeklyStat {
             WeeklyStat(weekStart: start, weekEnd: start.addingTimeInterval(step), usedPercent: nil, isLowerBound: false,
@@ -132,20 +113,19 @@ public enum StatsCalculator {
         }
         var weeks: [WeeklyStat] = []
         var previousEnd: Date?
-        for (i, end) in ends.enumerated() {
-            let start = end.addingTimeInterval(-step)
+        for (i, period) in periods.enumerated() {
+            let start = period.start
             if let prev = previousEnd {
                 let missing = Int((start.timeIntervalSince(prev) / step).rounded(.down))
                 if missing > 0 {
                     for k in stride(from: missing, through: 1, by: -1) { weeks.append(placeholder(start.addingTimeInterval(-Double(k) * step))) }
                 }
             }
-            let group = weeklyGroups[Int(end.timeIntervalSince1970 / 60)] ?? []
-            let nextStart = i + 1 < ends.count ? ends[i + 1].addingTimeInterval(-step) : nil
-            let endedEarly = nextStart.map { $0 < end } ?? false
-            let effectiveEnd = endedEarly ? max(start, nextStart!) : end
-            let inProgress = i == ends.count - 1 && now < effectiveEnd && snapshot.currentWeeklyReset != .floating
-            let last = group.map { $0.reading.readAt }.max()
+            let group = period.samples
+            let effectiveEnd = min(period.recovery ?? period.deadline, period.deadline)
+            let endedEarly = effectiveEnd < period.deadline
+            let inProgress = i == periods.count - 1 && now < effectiveEnd && snapshot.currentWeeklyReset != .floating
+            let last = group.last?.reading.readAt
             let lowerBound = !inProgress && (last.map { effectiveEnd.timeIntervalSince($0) > 3600 } ?? false)
             weeks.append(WeeklyStat(weekStart: start, weekEnd: effectiveEnd,
                                     usedPercent: group.compactMap { $0.reading.weekly?.usedPercent }.max(),
@@ -159,7 +139,7 @@ public enum StatsCalculator {
             weeks.insert(contentsOf: pad, at: 0)
         }
         snapshot.weeks = Array(weeks.suffix(max(1, weeksToShow)))
-        snapshot.currentWeek = snapshot.currentWeeklyReset == .floating ? nil : snapshot.weeks.last
+        snapshot.currentWeek = snapshot.weeks.last.flatMap { $0.inProgress ? $0 : nil }
 
         // MARK: 5-hour windows (only anchored windows; floating resetsAt values are not windows)
 
@@ -254,17 +234,17 @@ extension StatsSnapshot {
         if currentWeeklyReset == .floating {
             lines.append("周额度已用 0%（重置时间尚未固定）")
         } else if let cw = currentWeek {
-            let value = cw.usedPercent.map { "\(cw.isLowerBound ? "≥" : "")\(Int($0.rounded()))%" } ?? "暂无"
+            let value = cw.usedPercent.map { "\(Int($0.rounded()))%" } ?? "暂无"
             let state = cw.inProgress ? "本周进行中，已记录 \(cw.coverageDays) 天"
                 : (cw.endedEarly ? "该周期在 \(dayTime(cw.weekEnd)) 前已提前重置" : "周额度已于 \(dayTime(cw.weekEnd)) 重置")
-            lines.append("周额度利用率（按周额度重置时刻划分）：\(value)（\(state)）")
+            lines.append("周额度利用率（观测峰值）：\(value)（\(state)）")
         }
         if !weeks.isEmpty {
             let trend = weeks.map { w -> String in
-                let v = w.usedPercent.map { "\(w.isLowerBound ? "≥" : "")\(Int($0.rounded()))%" } ?? "—"
+                let v = w.usedPercent.map { "\(Int($0.rounded()))%" } ?? "—"
                 return "\(day(w.weekStart)) \(v)" + (w.endedEarly ? "（\(day(w.weekEnd)) 提前重置）" : "")
             }.joined(separator: " · ")
-            lines.append("近 \(weeks.count) 周：\(trend)")
+            lines.append("近 \(weeks.count) 个周期的观测峰值：\(trend)")
         }
         if windowsCompleted > 0 {
             let avg = averageWindowUtilization.map { "\(Int($0.rounded()))%" } ?? "—"

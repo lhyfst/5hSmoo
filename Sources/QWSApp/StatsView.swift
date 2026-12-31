@@ -40,9 +40,9 @@ struct StatsView: View {
     /// Three equal tiles: this week's quota, the 5-hour windows of the last 14 days, the app's openings.
     private func tiles(_ s: StatsSnapshot) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            tile(tr("本周额度", "This week"), s.currentWeeklyReset == .floating ? "0%" : percentText(s.currentWeek?.usedPercent, lowerBound: s.currentWeek?.isLowerBound ?? false),
+            tile(tr("本周额度", "This week"), s.currentWeeklyReset == .floating ? "0%" : percentText(s.currentWeek?.usedPercent),
                  weeklyResetDetail(s.currentWeeklyReset))
-            tile(tr("5 小时窗平均用量", "Avg 5-hour window use"), percentText(s.averageWindowUtilization, lowerBound: false),
+            tile(tr("5 小时窗平均用量", "Avg 5-hour window use"), percentText(s.averageWindowUtilization),
                  tr("近 \(s.windowDays) 天 \(s.windowsCompleted) 个窗 · 用尽 \(s.windowsExhausted) 次", "\(s.windowsCompleted) windows, \(s.windowDays) days · \(s.windowsExhausted) ran out"))
             tile(tr("刷新落在工作中段", "Refresh mid-work"), s.windowsCompleted > 0 ? "\(s.refreshesInMiddleHalf)/\(s.windowsCompleted)" : "—",
                  tr("App 开窗 \(s.appAnchors) 次", "App opened \(s.appAnchors) times")
@@ -170,36 +170,58 @@ struct StatsView: View {
 
     /// Past weekly periods' peak usage, as a line (requested: weekly quota utilization over time).
     private func weeklyChart(_ s: StatsSnapshot) -> some View {
-        let weeks = s.weeks.filter { $0.usedPercent != nil }
+        // One slot per quota period, not per calendar day. Keep internal gaps but omit leading padding.
+        let weeks = Array(s.weeks.drop(while: { $0.usedPercent == nil }))
+        let ticks = weeks.indices.filter { weeks.count <= 6 || (weeks.count - 1 - $0).isMultiple(of: 2) }
         return VStack(alignment: .leading, spacing: 6) {
             Text(tr("每周额度利用率", "Weekly quota utilization")).font(.system(size: 13, weight: .semibold))
-            Text(tr("每个周期的最高用量", "Peak use per weekly period")).font(.caption2).foregroundStyle(.secondary)
-            if weeks.count < 1 {
-                Text(tr("至少需要一个完整周期", "Needs at least one weekly period")).font(.caption).foregroundStyle(.secondary)
+            Text(tr("每个周期观测到的最高用量", "Highest observed use per period")).font(.caption2).foregroundStyle(.secondary)
+            if weeks.isEmpty {
+                Text(tr("还没有周额度记录", "No weekly readings yet")).font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 110)
             } else {
                 Chart {
-                    ForEach(Array(weeks.enumerated()), id: \.offset) { _, w in
-                        LineMark(x: .value("周", w.weekStart), y: .value("%", w.usedPercent ?? 0))
-                            .foregroundStyle(Palette.workStroke)
-                        PointMark(x: .value("周", w.weekStart), y: .value("%", w.usedPercent ?? 0))
-                            .foregroundStyle(w.inProgress ? Palette.workStroke.opacity(0.45) : Palette.workStroke)
-                            .annotation(position: .top) {
-                                Text("\(w.isLowerBound ? "≥" : "")\(Int((w.usedPercent ?? 0).rounded()))%")
-                                    .font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary)
-                            }
+                    ForEach(weeks.indices, id: \.self) { i in
+                        let w = weeks[i]
+                        if let peak = w.usedPercent {
+                            let segment = weeks[..<i].lastIndex(where: { $0.usedPercent == nil }) ?? -1
+                            LineMark(x: .value("周期", i), y: .value("%", peak), series: .value("连续周期", segment))
+                                .foregroundStyle(Palette.workStroke)
+                            PointMark(x: .value("周期", i), y: .value("%", peak))
+                                .foregroundStyle(w.inProgress ? Palette.workStroke.opacity(0.45) : Palette.workStroke)
+                                .accessibilityLabel(Text(format(w.weekStart, "M/d HH:mm")))
+                                .accessibilityValue(Text(percentText(peak)))
+                                .annotation(position: peak >= 85 ? .bottom : .top, spacing: 3) {
+                                    Text(percentText(peak)).font(.system(size: 9).monospacedDigit())
+                                        .foregroundStyle(.secondary).fixedSize()
+                                        .padding(.horizontal, 1).background(Color(nsColor: .controlBackgroundColor))
+                                        .help(weeklyDetail(w))
+                                }
+                        }
                     }
                 }
+                .chartXScale(domain: -0.5...(Double(weeks.count) - 0.5))
                 .chartYScale(domain: 0...100)
                 .chartYAxis { AxisMarks(values: [0, 50, 100]) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)%") } } }
                 .chartXAxis {
-                    AxisMarks(values: weeks.map(\.weekStart)) { v in
-                        AxisValueLabel { if let d = v.as(Date.self) { Text(format(d, "M/d")) } }
+                    AxisMarks(values: ticks) { v in
+                        AxisValueLabel(centered: false, anchor: .top) {
+                            if let i = v.as(Int.self), weeks.indices.contains(i) {
+                                Text(format(weeks[i].weekStart, "M/d")).font(.system(size: 9).monospacedDigit()).fixedSize()
+                            }
+                        }
                     }
                 }
                 .frame(height: 110)
             }
         }
+    }
+
+    private func weeklyDetail(_ week: WeeklyStat) -> String {
+        let start = format(week.weekStart, "M/d HH:mm")
+        let end = week.inProgress ? tr("至今", "now") : format(week.weekEnd, "M/d HH:mm")
+        let detail = week.isLowerBound ? tr(" · 周期末读数不完整", " · Incomplete readings near the end") : ""
+        return "\(start) – \(end) · \(percentText(week.usedPercent))\(detail)"
     }
 
     private func hours(_ minutes: Double) -> String {
@@ -214,9 +236,9 @@ struct StatsView: View {
 
     private func windows(_ percent: Double) -> String { String(format: "%.1f", percent / 100) }
 
-    private func percentText(_ value: Double?, lowerBound: Bool) -> String {
+    private func percentText(_ value: Double?) -> String {
         guard let value else { return "—" }
-        return "\(lowerBound ? "≥" : "")\(Int(value.rounded()))%"
+        return "\(Int(value.rounded()))%"
     }
 
     private func format(_ date: Date, _ pattern: String) -> String {
