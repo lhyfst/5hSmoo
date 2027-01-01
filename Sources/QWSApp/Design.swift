@@ -101,7 +101,7 @@ struct SwitchRow: View {
                 }
             }
             Spacer(minLength: 8)
-            Toggle("", isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(disabled)
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(disabled)
         }
     }
 }
@@ -129,11 +129,15 @@ struct LegendItem: View {
 /// A filled accent button that keeps its colour when the window is inactive (the system prominent style turned
 /// white-on-white in an inactive sheet, so the button looked gone).
 struct SolidButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.white)
-            .padding(.horizontal, 14).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.blue.opacity(configuration.isPressed ? 0.75 : 1)))
+            .padding(.horizontal, 16).frame(height: 28)
+            .background(Capsule().fill(Color(red: 0.05, green: 0.36, blue: 0.80)))
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .contentShape(Capsule())
     }
 }

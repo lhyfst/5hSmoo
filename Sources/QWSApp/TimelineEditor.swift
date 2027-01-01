@@ -5,6 +5,7 @@ import SwiftUI
 /// The editable times are starts. Refresh endpoints are an implementation detail of the scheduler.
 struct TimelineEditor: View {
     @Binding var profile: RefreshProfile
+    var everyOpening: Bool
     var onCommit: (RefreshProfile) -> Void
 
     enum BlockOp { case create(anchor: Int), move(index: Int, grab: Int, length: Int), resizeStart(Int), resizeEnd(Int) }
@@ -118,8 +119,8 @@ struct TimelineEditor: View {
     private func pointEditor(_ t: LocalTime) -> some View {
         HStack(spacing: 10) {
             stepper(t.description, minus: { nudge(t, by: -30) }, plus: { nudge(t, by: 30) })
-            Picker(tr("\(t) 的开窗动作", "Action at \(t)"), selection: Binding(get: { profile.continueAt.contains(t) }, set: { enabled in
-                guard profile.isAppOpened(windowStartingAt: t) else { return }
+            Picker(tr("\(t) 的开窗动作", "Action at \(t)"), selection: Binding(get: { everyOpening || profile.continueAt.contains(t) }, set: { enabled in
+                guard !everyOpening, profile.isAppOpened(windowStartingAt: t) else { return }
                 var edited = profile
                 edited.continueAt = enabled ? Array(Set(edited.continueAt + [t])).sorted() : edited.continueAt.filter { $0 != t }
                 hint = nil
@@ -128,7 +129,7 @@ struct TimelineEditor: View {
                 Text(modeLabel(false)).tag(false)
                 Text(modeLabel(true)).tag(true)
             }
-            .pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize()
+            .pickerStyle(.segmented).controlSize(.small).labelsHidden().fixedSize().disabled(everyOpening)
             Button(role: .destructive) { deleteSelection() } label: { Label(tr("删除", "Delete"), systemImage: "trash") }
                 .controlSize(.small).accessibilityLabel(tr("删除 \(t) 的开窗", "Delete opening at \(t)"))
         }
@@ -175,7 +176,7 @@ struct TimelineEditor: View {
         guard !starts.contains(time) else { hint = tr("这里已有开窗。", "An opening is already scheduled here."); return }
         selectPoint(time)
         let edited = profile.with(openingTimes: starts + [time])
-        if edited.continueAt != profile.continueAt {
+        if !everyOpening && edited.continueAt != profile.continueAt {
             hint = tr("新时间只开窗；原时间的继续许可已取消。", "The new time opens only; the old continuation permission was cleared.")
         }
         commit(edited) // Tight spacing is allowed; the plan’s notes explain it without blocking the edit.
@@ -230,7 +231,7 @@ struct TimelineEditor: View {
                 let dragging = draftPoint?.original == point
                 let shown = dragging ? draftPoint!.shown : point
                 let center = dragging ? min(w - badgeWidth / 2, max(badgeWidth / 2, x(shown.minuteOfDay, w))) : centers[i]
-                let continues = point == shown && profile.continueAt.contains(point)
+                let continues = everyOpening || (point == shown && profile.continueAt.contains(point))
                 let collision = point != shown && points.contains(shown)
                 let fill: Color = collision ? .secondary : (continues ? Palette.continueBadgeFill : Palette.refreshSolid)
                 Path { line in

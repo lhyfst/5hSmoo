@@ -73,6 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard AppModel.shared.hasChanges else { return .terminateNow }
+        DispatchQueue.main.async {
+            MainWindowController.shared.requestLeave(AppModel.shared) { sender.reply(toApplicationShouldTerminate: $0) }
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         AppModel.shared.stop()
     }
@@ -124,8 +132,61 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// A menu-bar app has no Dock icon; while the main window is open it shows one (and appears in ⌘-Tab), and hides it
     /// again when the window closes.
     func windowWillClose(_ notification: Notification) {
-        AppModel.shared.cancelPlanCreation()
         NSApp.setActivationPolicy(.accessory)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard AppModel.shared.hasChanges else { return true }
+        requestLeave(AppModel.shared) { if $0 { sender.close() } }
+        return false
+    }
+
+    /// Use nonblocking sheets throughout. In particular, never nest a modal event loop in a
+    /// picker or menu's native tracking loop. All three exit paths share this decision.
+    func requestLeave(_ model: AppModel, completion: @escaping (Bool) -> Void) {
+        guard model.hasChanges else { completion(true); return }
+        guard let window, window.attachedSheet == nil else { completion(false); return }
+        let alert = NSAlert()
+        alert.messageText = tr("要保存开窗设置的更改吗？", "Save changes to opening settings?")
+        alert.informativeText = model.needsOnboarding
+            ? tr("保存后仅查看，不会启用开窗。", "Saving here keeps opening off. You can enable it later.")
+            : tr("放弃后会恢复到上次保存的设置。已撤销的授权不会恢复。", "Discard restores your last saved settings, not revoked permissions.")
+        alert.addButton(withTitle: tr("保存", "Save"))
+        alert.addButton(withTitle: tr("放弃", "Discard")).hasDestructiveAction = true
+        alert.addButton(withTitle: tr("取消", "Cancel")).keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { response in
+            switch response {
+            case .alertFirstButtonReturn:
+                DispatchQueue.main.async { self.requestSave(model, enable: model.needsOnboarding ? false : nil, completion: completion) }
+            case .alertSecondButtonReturn:
+                model.revertDraft()
+                completion(true)
+            default: completion(false)
+            }
+        }
+    }
+
+    func requestSave(_ model: AppModel, enable: Bool? = nil, completion: @escaping (Bool) -> Void = { _ in }) {
+        guard model.needsConfirmation else { completion(model.saveDraft(enable: enable)); return }
+        guard let window, window.attachedSheet == nil else { completion(false); return }
+        let draft = model.draft, revision = model.snapshot?.config.revision
+        let alert = NSAlert()
+        alert.messageText = tr("确认保存为\(draft.settings.mode.displayName)？", "Save \(draft.settings.mode.displayName.lowercased()) opening settings?")
+        let mode = draft.settings.mode == .automatic
+            ? tr("额度窗口空闲时会自动开窗，无需定时方案。", "Opens whenever the window is idle, without a schedule.")
+            : tr("按方案「\(draft.profile?.name ?? "—")」开窗。", "Uses the “\(draft.profile?.name ?? "—")” schedule.")
+        let permission = (enable ?? model.automationSwitch)
+            ? tr("启用后将使用当前登录的个人 Plus 账号，消耗少量额度。", "Uses some quota on the currently signed-in personal Plus account.")
+            : tr("开窗总开关保持关闭。", "Opening stays disabled.")
+        let resume = draft.continuation
+            ? tr("回查 \(draft.hours) 小时，对符合条件的中断对话各发送一次：", "Looks back \(draft.hours) h and sends this once to each eligible interrupted conversation:") + "\n" + ContinuationPlanner.message : ""
+        alert.informativeText = [mode, permission, draft.scope, resume].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        alert.addButton(withTitle: tr("确认保存", "Confirm and save"))
+        alert.addButton(withTitle: tr("取消", "Cancel")).keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { response in
+            completion(response == .alertFirstButtonReturn && model.draft == draft && model.snapshot?.config.revision == revision
+                       && model.saveDraft(confirmed: true, enable: enable))
+        }
     }
 
     func show() {

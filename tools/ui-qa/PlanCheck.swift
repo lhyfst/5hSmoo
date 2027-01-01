@@ -40,7 +40,8 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
     static func main() throws {
         let fm = FileManager.default, env = ProcessInfo.processInfo.environment
         let root = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
-        let work = root.appendingPathComponent(".build/ui-qa").standardizedFileURL
+        let work = URL(fileURLWithPath: env["QWS_UI_WORK"] ?? root.appendingPathComponent(".build/ui-qa").path, isDirectory: true).standardizedFileURL
+        require(work.resolvingSymlinksInPath().path.hasPrefix(root.appendingPathComponent(".build").resolvingSymlinksInPath().path + "/"), "scratch must stay in .build")
         guard CommandLine.arguments.count == 2 else { require(false, "use plan.sh"); return }
         let run = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).standardizedFileURL
         guard let language = Lang(rawValue: env["QWS_LANG"] ?? "") else { require(false, "expected zh or en"); return }
@@ -57,17 +58,21 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
             require(plan.continueAt.isEmpty, "the public template must not authorize continuation")
             plan.continueAt = [LocalTime(20)] // Explicit opt-in on the demo copy only.
             config.upsertProfile(plan, activate: true)
+            // Show the selected-opening controls on a synthetic plan. The master switch stays off.
+            config.automation.autoContinue = true
+            config.automation.autoContinueSince = Date(timeIntervalSince1970: 100)
             config.plan.timeZoneIdentifier = "UTC"
         }
         try addExampleHistory(to: store, calendar: config.plan.calendar(), now: Date())
-        require(!config.automation.openingAccepted && !config.automation.autoContinue, "automation must be off")
+        require(!config.automation.backgroundRequests && config.automation.autoContinue && !config.opening.everyScheduled, "only the selected-opening preview may be enabled")
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         NSApp.appearance = NSAppearance(named: .aqua)
         let model = AppModel(store: store) // Cached model only. Never call start() or refresh().
-        let view = PlanView().environmentObject(model).frame(width: 680).background(Color(nsColor: .windowBackgroundColor))
+        let view = VStack(spacing: 0) { PlanView(); OpeningFooter() }
+            .environmentObject(model).frame(width: 680).background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: view)
-        let window = MainNSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 615), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = MainNSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 1010), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         // AppKit needs a window number for native control tracking. Never display pixels, intercept input,
         // or activate: only this process sends events directly to its own transparent backing window.
@@ -145,6 +150,7 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
         }
         let fourWeeks = tr("8 天有读数", "8 days with readings"), use = tr("采用", "Use")
         _ = try locate(fourWeeks, exact: false)
+        _ = try locate(tr("指定开窗点", "Selected openings"))
         _ = try locate(use)
         let openings = [LocalTime(5), LocalTime(10), LocalTime(15), LocalTime(20)]
         func checkOpening(_ time: LocalTime) throws {
@@ -178,15 +184,48 @@ private func addExampleHistory(to store: ConfigStore, calendar: Calendar, now: D
         let before = try store.load().activeProfile!
         require(before.openingTimes == openings && before.continueAt == [LocalTime(20)], "only the 20:00 opening should be marked")
         click(try locate(use))
-        let undo = try locate(tr("撤销", "Undo"))
-        let adopted = try store.load().activeProfile!
+        // Vision sometimes reads the first character of this small button as 撒. Verify the
+        // action itself below by checking the entire draft and the unchanged file.
+        let undo = try locate(tr("销", "Undo"), exact: false)
+        require(try model.hasChanges && store.load().activeProfile == before, "Use must only update the draft")
+        let adopted = model.draft.profile!
         require(adopted.recommendationSource == .workTime && adopted.openingTimes != before.openingTimes && adopted.workBlocks == before.workBlocks &&
                 !adopted.openingTimes.contains(LocalTime(20)) && adopted.continueAt.isEmpty, "applying a recommendation must drop the retired 20:00 mark")
         click(undo)
         _ = try locate(use)
-        require(try store.load().activeProfile == before, "Undo must restore the four openings, work hours and explicit 20:00 continuation")
+        require(try !model.hasChanges && model.draft.profile == before && store.load().activeProfile == before, "Undo must restore the four openings, work hours and explicit 20:00 continuation")
         try checkOpening(LocalTime(20))
-        require(try window.alphaValue == 0 && window.ignoresMouseEvents && store.load().automation == config.automation && model.snapshot?.source == "none" &&
+        click(try locate(OpeningMode.automatic.displayName))
+        _ = try locate(tr("历史使用", "Usage history"))
+        require(try model.hasChanges && model.draft.settings.mode == .automatic && store.load() == config, "switching modes must only update the draft")
+        click(try locate(tr("还原", "Revert")))
+        _ = try locate(use)
+        require(!model.hasChanges && model.draft.settings.mode == .scheduled, "Revert restores the last saved mode")
+        click(try locate(tr("跳过", "Skip")))
+        _ = try locate(tr("未保存", "Unsaved changes"), exact: false)
+        require(try model.hasChanges && store.load() == config, "missed-opening selection must wait for Save")
+        click(try locate(tr("保存", "Save")))
+        _ = try locate(tr("保存成功", "Saved successfully"), exact: false)
+        require(try !model.hasChanges && store.load().opening.missed == .skip && store.load().activeProfile == before, "Save must commit only the selected change")
+        let committed = try store.load()
+        require(!committed.automation.backgroundRequests && committed.automation.autoContinue && !committed.opening.everyScheduled, "saving skipped openings must not change grants")
+        click(try locate(tr("每次开窗", "Every opening")))
+        require(model.draft.settings.everyScheduled && model.draft.profile?.continueAt == [LocalTime(20)], "every opening must preserve the underlying marks")
+        click(try locate("05:00", exact: false))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        _ = render()
+        require(openingPicker(in: host)?.selectedSegment == 1 && openingPicker(in: host)?.isEnabled == false, "every opening must show a non-editable continuation at 05:00")
+        click(try locate(tr("指定开窗点", "Selected openings")))
+        try checkOpening(LocalTime(5))
+        click(try locate(OpeningMode.automatic.displayName))
+        require(!model.draft.continuation, "mode changes must not transfer resume permission")
+        model.setContinuation(true)
+        click(try locate(tr("指定时段", "Time range")))
+        _ = try locate(tr("次日", "Next day"), exact: false)
+        require(try model.draft.settings.restricted && store.load() == committed, "time range must remain a draft until saved")
+        model.revertDraft()
+        require(!model.hasChanges && model.draft.settings.mode == .scheduled, "revert must restore scheduled mode")
+        require(try window.alphaValue == 0 && window.ignoresMouseEvents && store.load().automation == committed.automation && model.snapshot?.source == "none" &&
                 fm.contentsOfDirectory(atPath: codex.path).isEmpty && ["fake.log", "fake.json"].allSatisfy { !fm.fileExists(atPath: fixture.appendingPathComponent($0).path) }, "offline boundary changed")
         let destination = run.appendingPathComponent("Plan-evening-\(language.rawValue).png")
         try png.write(to: destination)

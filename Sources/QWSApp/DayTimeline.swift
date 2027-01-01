@@ -47,6 +47,7 @@ struct TodayTimeline: View {
     var now: Date
     var calendar: Calendar
     var compact = false
+    var showWork = true
 
     private var dayStart: Date { calendar.startOfDay(for: now) }
     private var gutter: CGFloat { compact ? 0 : (L10n.current == .en ? 58 : 34) }
@@ -64,13 +65,13 @@ struct TodayTimeline: View {
                 if !compact {
                     VStack(alignment: .leading, spacing: gap) {
                         Text(tr("窗口", "Window")).frame(height: windowLane)
-                        Text(tr("工作", "Work")).frame(height: workLane)
+                        if showWork { Text(tr("工作", "Work")).frame(height: workLane) }
                     }
                     .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     .frame(width: gutter, alignment: .leading)
                 }
                 Canvas { ctx, size in draw(&ctx, size) }
-                    .frame(height: windowLane + gap + workLane)
+                    .frame(height: windowLane + (showWork ? gap + workLane : 0))
             }
             HStack(spacing: 0) {
                 if !compact { Color.clear.frame(width: gutter, height: 1) }
@@ -85,7 +86,7 @@ struct TodayTimeline: View {
                 HStack(spacing: 12) {
                     LegendItem(color: Palette.windowStroke, text: tr("5 小时窗口（虚框为预计）", "5-hour window (dashed = estimate)"))
                     LegendItem(color: Palette.refreshSolid, text: tr("App 开窗", "App opened"), shape: .dot)
-                    LegendItem(color: Palette.workStroke, text: tr("工作时间", "Work time"))
+                    if showWork { LegendItem(color: Palette.workStroke, text: tr("工作时间", "Work time")) }
                 }
                 .font(.system(size: 10)).foregroundStyle(.secondary)
                 .padding(.leading, gutter)
@@ -98,13 +99,15 @@ struct TodayTimeline: View {
         let wy: CGFloat = 0, ky = windowLane + gap
         // Tracks.
         ctx.fill(Path(roundedRect: CGRect(x: 0, y: wy, width: w, height: windowLane), cornerRadius: 4), with: .color(Palette.track))
-        ctx.fill(Path(roundedRect: CGRect(x: 0, y: ky, width: w, height: workLane), cornerRadius: 4), with: .color(Palette.track))
-        // Work blocks.
-        for b in blocks {
-            let x0 = x(b.start, w), x1 = x(b.end, w)
-            let r = CGRect(x: x0, y: ky + 1, width: max(1, x1 - x0), height: workLane - 2)
-            ctx.fill(Path(roundedRect: r, cornerRadius: 4), with: .color(Palette.workFill))
-            ctx.stroke(Path(roundedRect: r, cornerRadius: 4), with: .color(Palette.workStroke), lineWidth: 1)
+        if showWork {
+            ctx.fill(Path(roundedRect: CGRect(x: 0, y: ky, width: w, height: workLane), cornerRadius: 4), with: .color(Palette.track))
+            // Work blocks.
+            for b in blocks {
+                let x0 = x(b.start, w), x1 = x(b.end, w)
+                let r = CGRect(x: x0, y: ky + 1, width: max(1, x1 - x0), height: workLane - 2)
+                ctx.fill(Path(roundedRect: r, cornerRadius: 4), with: .color(Palette.workFill))
+                ctx.stroke(Path(roundedRect: r, cornerRadius: 4), with: .color(Palette.workStroke), lineWidth: 1)
+            }
         }
         // Windows.
         for win in windows {

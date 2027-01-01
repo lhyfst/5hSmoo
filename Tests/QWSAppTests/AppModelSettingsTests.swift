@@ -32,15 +32,15 @@ final class AppModelSettingsTests: XCTestCase {
         let model = AppModel(store: store)
         for base in [nil, original.activeProfile] {
             model.newProfile(copying: base)
-            let draft = try XCTUnwrap(model.newPlanDraft)
+            let draft = try XCTUnwrap(model.draft.profile)
             XCTAssertEqual(draft.isEmpty, base == nil)
             XCTAssertEqual(draft.continueAt, base?.continueAt ?? [])
             XCTAssertNotEqual(draft.id, original.activeProfileID)
             XCTAssertEqual(model.activeProfile, original.activeProfile)
             XCTAssertFalse(model.needsOnboarding)
-            model.cancelPlanCreation()
-            XCTAssertNil(model.newPlanDraft)
-            XCTAssertNotNil(model.saveNewProfile(draft), "a cancelled draft is not a pending save")
+            model.revertDraft()
+            XCTAssertFalse(model.draft.creating)
+            XCTAssertFalse(model.saveDraft(), "a cancelled draft is not a pending save")
             XCTAssertEqual(try Data(contentsOf: store.configURL), bytes)
         }
     }
@@ -55,18 +55,20 @@ final class AppModelSettingsTests: XCTestCase {
         XCTAssertFalse(model.needsOnboarding)
         XCTAssertTrue(model.automationSwitch)
         model.newProfile(copying: nil)
-        var draft = try XCTUnwrap(model.newPlanDraft).with(openingTimes: [LocalTime(20)])
-        XCTAssertNil(model.nameIssue(draft.name))
+        var draft = try XCTUnwrap(model.draft.profile).with(openingTimes: [LocalTime(20)])
+        XCTAssertNil(model.draft.issue)
         draft.continueAt = [LocalTime(20)]
         for invalid in ["  ", "  B  ", "A\tB"] {
             draft.name = invalid
-            XCTAssertNotNil(model.saveNewProfile(draft))
+            model.draft.profile = draft
+            XCTAssertFalse(model.saveDraft())
             XCTAssertEqual(try store.load(), original)
-            XCTAssertNotNil(model.newPlanDraft)
+            XCTAssertNotNil(model.draft.profile)
         }
         draft.name = "  Evening  "
-        XCTAssertNil(model.saveNewProfile(draft))
-        XCTAssertNil(model.newPlanDraft)
+        model.draft.profile = draft
+        XCTAssertTrue(model.saveDraft(confirmed: true))
+        XCTAssertFalse(model.draft.creating)
         let saved = try store.load()
         XCTAssertEqual(saved.profiles.dropLast().map(\.id), original.profiles.map(\.id))
         XCTAssertEqual(saved.activeProfile?.name, "Evening")
@@ -76,7 +78,9 @@ final class AppModelSettingsTests: XCTestCase {
         XCTAssertTrue(store.loadAnchorLedger().attempts.isEmpty)
         let restarted = AppModel(store: store)
         XCTAssertFalse(restarted.needsOnboarding)
-        restarted.activateProfile(id: "a")
+        restarted.selectProfile(id: "a")
+        XCTAssertEqual(restarted.activeProfile?.name, "Evening")
+        XCTAssertTrue(restarted.saveDraft(confirmed: true))
         XCTAssertEqual(restarted.activeProfile?.id, "a")
     }
 
@@ -84,31 +88,155 @@ final class AppModelSettingsTests: XCTestCase {
         let store = try makeStore()
         let model = AppModel(store: store)
         model.newProfile(copying: nil)
-        let draft = try XCTUnwrap(model.newPlanDraft)
+        let draft = try XCTUnwrap(model.draft.profile)
         let external = try store.update(by: "cli") { $0.upsertProfile(.standardDay(name: draft.name), activate: true) }
-        XCTAssertNotNil(model.saveNewProfile(draft))
+        XCTAssertFalse(model.saveDraft(confirmed: true))
         XCTAssertEqual(try store.load(), external)
-        XCTAssertNotNil(model.newPlanDraft)
-        model.cancelPlanCreation()
+        XCTAssertNotNil(model.draft.profile)
+        model.revertDraft()
         XCTAssertEqual(model.activeProfile?.id, external.activeProfileID)
     }
 
-    @MainActor func testFirstRunCanSkipOrSaveWithoutCodex() throws {
-        for skip in [true, false] {
+    @MainActor func testFirstRunDefaultsToAutomaticButDoesNotEnableWithoutConsent() throws {
+        for enabled in [false, true] {
             let store = ConfigStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("smoo-setup-\(UUID())"))
             let model = AppModel(store: store)
             XCTAssertTrue(model.needsOnboarding)
-            if skip {
-                model.cancelPlanCreation()
-            } else {
-                let setup = AppModel.SetupOptions(enableAutomation: false, launchAtLogin: false, notifications: false)
-                XCTAssertNil(model.saveNewProfile(.standardDay(name: "Offline"), setup: setup))
-            }
+            XCTAssertFalse(model.automationSwitch)
+            XCTAssertEqual(model.draft.settings.mode, .automatic)
+            XCTAssertFalse(model.draft.continuation)
+            XCTAssertEqual(model.draft.settings.start, LocalTime(22))
+            XCTAssertEqual(model.draft.settings.end, LocalTime(6))
+            XCTAssertFalse(model.hasChanges)
+            XCTAssertTrue(model.saveDraft(enable: enabled))
             let restarted = AppModel(store: store)
             XCTAssertFalse(restarted.needsOnboarding)
-            XCTAssertEqual(restarted.activeProfile?.name, skip ? nil : "Offline")
-            XCTAssertFalse(restarted.automationSwitch)
+            XCTAssertNil(restarted.activeProfile)
+            XCTAssertEqual(restarted.draft.settings.mode, .automatic)
+            XCTAssertEqual(restarted.automationSwitch, enabled)
+            XCTAssertFalse(restarted.draft.continuation)
             XCTAssertTrue(store.loadAnchorLedger().attempts.isEmpty)
+        }
+    }
+
+    @MainActor func testModeSwitchCannotTransferExistingResumeOrEraseSchedule() throws {
+        let store = try makeStore(), original = try store.load()
+        let model = AppModel(store: store)
+        XCTAssertEqual(model.draft.settings.mode, .scheduled)
+        XCTAssertTrue(model.draft.continuation)
+        XCTAssertFalse(model.draft.settings.everyScheduled)
+        XCTAssertFalse(model.draft.settings.allowDelayedContinuation)
+        model.changeMode(.automatic)
+        XCTAssertFalse(model.draft.continuation)
+        XCTAssertTrue(model.needsConfirmation)
+        XCTAssertFalse(model.saveDraft())
+        XCTAssertEqual(try store.load(), original)
+        model.setContinuation(true)
+        model.draft.settings.restricted = true
+        model.draft.hours = 18
+        XCTAssertFalse(model.saveDraft())
+        XCTAssertTrue(model.saveDraft(confirmed: true))
+        let saved = try store.load()
+        XCTAssertEqual(saved.opening.mode, .automatic)
+        XCTAssertEqual(saved.profiles, original.profiles)
+        XCTAssertEqual(saved.plan, original.plan)
+        XCTAssertEqual(saved.automation.autoContinueHours, 18)
+        XCTAssertNotEqual(saved.automation.autoContinueSince, original.automation.autoContinueSince)
+        XCTAssertNotNil(model.savedAt)
+        XCTAssertFalse(model.hasChanges)
+        model.draft.settings.restricted = false
+        XCTAssertTrue(model.needsConfirmation)
+        model.revertDraft()
+        model.changeMode(.scheduled)
+        XCTAssertFalse(model.draft.continuation)
+        XCTAssertTrue(model.saveDraft(confirmed: true))
+        XCTAssertFalse(try store.load().automation.autoContinue)
+        XCTAssertEqual(model.activeProfile?.continueAt, [LocalTime(20)])
+    }
+
+    @MainActor func testEveryOpeningAndDelayRequireSeparateApprovalAndPreserveMarks() throws {
+        let store = try makeStore(), model = AppModel(store: store)
+        model.draft.settings.everyScheduled = true
+        XCTAssertFalse(model.saveDraft())
+        XCTAssertTrue(model.saveDraft(confirmed: true))
+        XCTAssertEqual(try store.load().activeProfile?.continueAt, [LocalTime(20)])
+        XCTAssertFalse(try store.load().opening.allowDelayedContinuation)
+        model.draft.settings.allowDelayedContinuation = true
+        XCTAssertFalse(model.saveDraft())
+        XCTAssertTrue(model.saveDraft(confirmed: true))
+        model.draft.settings.everyScheduled = false
+        XCTAssertTrue(model.saveDraft())
+        XCTAssertEqual(model.draft.profile?.continueAt, [LocalTime(20)])
+        model.draft.settings.missed = .skip
+        XCTAssertTrue(model.saveDraft())
+        model.draft.settings.missed = .delay
+        XCTAssertTrue(model.needsConfirmation)
+    }
+
+    @MainActor func testImmediateOffWinsOverDraftAndRevert() throws {
+        let store = try makeStore(), model = AppModel(store: store)
+        model.draft.profile?.name = "Pending"
+        model.draft.settings.everyScheduled = true
+        model.setAutomationSwitch(false)
+        model.setContinuation(false)
+        let disabled = try store.load()
+        XCTAssertFalse(disabled.automation.backgroundRequests)
+        XCTAssertFalse(disabled.automation.autoContinue)
+        XCTAssertFalse(model.draft.continuation)
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertEqual(disabled.activeProfile?.name, "A")
+        XCTAssertTrue(model.saveDraft())
+        XCTAssertEqual(try store.load().activeProfile?.name, "Pending")
+        XCTAssertFalse(try store.load().automation.backgroundRequests)
+        XCTAssertFalse(try store.load().automation.autoContinue)
+        model.setContinuation(true)
+        XCTAssertTrue(model.needsConfirmation)
+        model.revertDraft()
+        XCTAssertFalse(model.draft.continuation)
+        XCTAssertFalse(model.automationSwitch)
+    }
+
+    @MainActor func testHiddenInvalidTimesDoNotTrapTheEditor() throws {
+        for disable in [true, false] {
+            let store = try makeStore(), model = AppModel(store: store)
+            model.changeMode(.automatic)
+            model.setContinuation(true)
+            model.draft.settings.restricted = true
+            model.draft.settings.end = model.draft.settings.start
+            XCTAssertFalse(model.saveDraft(confirmed: true))
+            XCTAssertNotNil(model.draft.issue)
+            if disable { model.setContinuation(false) } else { model.changeMode(.scheduled) }
+            XCTAssertNil(model.draft.issue)
+            XCTAssertTrue(model.saveDraft(confirmed: true))
+            XCTAssertTrue(try store.load().opening.validRange)
+        }
+    }
+
+    @MainActor func testClockEdgeOnlyOnConfiguredSkipAndNotAfterSleepOrRevisionChange() throws {
+        let store = try makeStore()
+        var c = try store.load()
+        c.opening.missed = .skip
+        c.opening.configured = true
+        let at = c.plan.calendar().date(on: Date(), at: LocalTime(20))
+        XCTAssertNil(AppModel(store: store).observedTarget(at: at, config: c))
+        for (lead, revision) in [(4, c.revision + 1), (12, c.revision), (4, c.revision)] {
+            let model = AppModel(store: store)
+            var previous = c
+            previous.revision = revision
+            XCTAssertNil(model.observedTarget(at: at.addingTimeInterval(-Double(lead)), config: previous))
+            let target = model.observedTarget(at: at.addingTimeInterval(1), config: c)
+            XCTAssertEqual(target, lead == 4 && revision == c.revision ? at.addingTimeInterval(5 * 3600) : nil)
+            XCTAssertNil(model.observedTarget(at: at.addingTimeInterval(5), config: c))
+        }
+        for key in ["auto", "delay", "off", "paused"] {
+            let model = AppModel(store: store)
+            var other = c
+            if key == "auto" { other.opening.mode = .automatic }
+            if key == "delay" { other.opening.missed = .delay }
+            if key == "off" { other.automation.backgroundRequests = false }
+            if key == "paused" { other.paused = true }
+            XCTAssertNil(model.observedTarget(at: at.addingTimeInterval(-2), config: other))
+            XCTAssertNil(model.observedTarget(at: at, config: other))
         }
     }
 
@@ -124,7 +252,7 @@ final class AppModelSettingsTests: XCTestCase {
         XCTAssertFalse(model.automationSwitch)
         XCTAssertFalse(try store.load().automation.backgroundRequests)
         XCTAssertTrue(try store.load().automation.autoContinue)
-        model.setAutoContinue(false)
+        model.setContinuation(false)
         model.pauseForToday()
         model.setPaused(true)
         let saved = try store.load()
@@ -138,8 +266,9 @@ final class AppModelSettingsTests: XCTestCase {
         let success = ["automation.off", "continue.off", "pause.today"]
         XCTAssertEqual(store.loadEvents().map(\.code), success)
 
-        model.setAutoContinue(true)
-        XCTAssertNotNil(model.lastError)
+        model.setContinuation(true)
+        XCTAssertFalse(model.saveDraft(confirmed: true))
+        XCTAssertNotNil(model.draftError)
         model.setPaused(false)
         XCTAssertNotNil(model.lastError)
         XCTAssertEqual(try store.load(), saved)
@@ -157,13 +286,20 @@ final class AppModelSettingsTests: XCTestCase {
         model.setAutomationSwitch(false)
         XCTAssertNotNil(model.lastError)
         XCTAssertTrue(model.automationSwitch)
-        model.setAutoContinue(false)
+        model.setContinuation(false)
         model.pauseForToday()
+        model.draft.profile?.name = "Unsaved"
+        XCTAssertFalse(model.saveDraft())
+        XCTAssertTrue(model.hasChanges)
+        XCTAssertEqual(model.draft.profile?.name, "Unsaved")
+        XCTAssertNotNil(model.draftError)
+        model.revertDraft()
+        XCTAssertFalse(model.hasChanges, "discard should still allow leaving after a failed save")
         XCTAssertEqual(store.loadEvents().map(\.code), ["fixture"])
         XCTAssertEqual(try Data(contentsOf: store.configURL), damaged)
     }
 
-    @MainActor func testRenameChangesOnlyNameAfterAnotherWriterRevokesMarksAndEditsTimes() throws {
+    @MainActor func testStaleRenameCannotRestoreRevokedMarksOrOverwriteEditedTimes() throws {
         let store = try makeStore()
         let model = AppModel(store: store)
         let writer = ConfigStore(directory: store.directory)
@@ -175,7 +311,13 @@ final class AppModelSettingsTests: XCTestCase {
         }
         XCTAssertEqual(model.activeProfile?.continueAt, [LocalTime(20)])
         XCTAssertEqual(model.activeProfile?.openingTimes, [LocalTime(5), LocalTime(20)])
-        model.renameProfile(id: "a", to: "  Renamed  ")
+        model.draft.profile?.name = "  Renamed  "
+        XCTAssertFalse(model.saveDraft())
+        XCTAssertEqual(try store.load(), edited)
+        XCTAssertEqual(model.draft.profile?.name, "  Renamed  ")
+        model.revertDraft()
+        model.draft.profile?.name = "  Renamed  "
+        XCTAssertTrue(model.saveDraft())
         let saved = try writer.load()
         var expected = edited.profiles
         expected[0].name = "Renamed"
@@ -194,8 +336,9 @@ final class AppModelSettingsTests: XCTestCase {
         let removed = try writer.update(expectRevision: 1, by: "cli") { $0.removeProfile(id: "a") }
         XCTAssertEqual(model.activeProfile?.id, "a")
         XCTAssertEqual(removed.profiles.map(\.id), ["b"])
-        model.renameProfile(id: "a", to: "Renamed")
-        XCTAssertNotNil(model.lastError)
+        model.draft.profile?.name = "Renamed"
+        XCTAssertFalse(model.saveDraft())
+        XCTAssertNotNil(model.draftError)
         XCTAssertEqual(try writer.load(), removed)
         XCTAssertEqual(model.snapshot?.config, removed)
     }

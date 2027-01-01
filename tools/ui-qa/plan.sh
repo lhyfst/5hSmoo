@@ -5,7 +5,8 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 root="$(pwd -P)"
-work="$root/.build/ui-qa"
+work="${QWS_UI_WORK:-$root/.build/ui-qa}"
+[[ "$work" == "$root/.build/"* && "$work" != */..* ]] || { echo 'Expected a scratch directory below .build/' >&2; exit 1; }
 mkdir -p "$work"
 run="$(mktemp -d "$work/run.XXXXXX")"
 fake="$root/tools/fake-codex/codex"
@@ -23,6 +24,6 @@ for lang in zh en; do
   fixture="$run/$lang"
   mkdir -p "$fixture/home" "$fixture/smoo" "$fixture/codex"
   env -i PATH=/usr/bin:/bin HOME="$fixture/home" QWS_HOME="$fixture/smoo" CODEX_HOME="$fixture/codex" \
-    QWS_LANG="$lang" QWS_CODEX="$fake" QWS_REQUIRE_FAKE=1 QWS_FAKE_LOG="$fixture/fake.log" QWS_FAKE_STATE="$fixture/fake.json" \
+    QWS_UI_WORK="$work" QWS_LANG="$lang" QWS_CODEX="$fake" QWS_REQUIRE_FAKE=1 QWS_FAKE_LOG="$fixture/fake.log" QWS_FAKE_STATE="$fixture/fake.json" \
     "$run/plan-check" "$run"
 done

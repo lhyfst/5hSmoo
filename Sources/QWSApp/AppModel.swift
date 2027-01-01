@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Network
 import QWSCodex
 import QWSCore
 import SwiftUI
@@ -19,7 +20,9 @@ final class AppModel: ObservableObject {
     /// Delay before the confirming second read when the state is still ambiguous.
     nonisolated static let confirmDelay: TimeInterval = 22
 
-    @Published private(set) var snapshot: StatusSnapshot?
+    @Published private(set) var snapshot: StatusSnapshot? {
+        didSet { if let config = snapshot?.config { observeConfig(config) } }
+    }
     @Published private(set) var isRefreshing = false
     @Published var lastError: String?
     @Published private(set) var lastMiss: MissedAnchor?
@@ -32,6 +35,10 @@ final class AppModel: ObservableObject {
     private var timer: Timer?
     private var confirmTimer: Timer?
     private var planTimer: Timer?
+    private var boundaryTimer: Timer?
+    private var boundaryClock = OpeningClock()
+    private var networkMonitor: NWPathMonitor?
+    private var wasOffline = false
     private var observers: [NSObjectProtocol] = []
     /// Held only while automation is on: keeps timers on time (no App Nap) but still allows idle system sleep.
     private var activity: NSObjectProtocol?
@@ -70,7 +77,14 @@ final class AppModel: ObservableObject {
         guard !schedulerRunning else { return }
         schedulerRunning = true
         migrateIfNeeded()
+        if let config = snapshot?.config { updateActivity(config) }
         observePowerEvents()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in self?.networkChanged(online: path.status == .satisfied) }
+        }
+        networkMonitor = monitor
+        monitor.start(queue: .main)
         idleSleep.start { [weak self] in self?.syncIdleSleep() }
         syncIdleSleep()
         refresh()
@@ -80,8 +94,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func networkChanged(online: Bool) {
+        guard schedulerRunning else { return }
+        defer { wasOffline = !online }
+        if online, wasOffline, snapshot?.config.opening.mode == .automatic { refresh() }
+    }
+
     func stop() {
         schedulerRunning = false
+        networkMonitor?.cancel()
+        networkMonitor = nil
+        wasOffline = false
+        boundaryTimer?.invalidate()
+        boundaryTimer = nil
+        boundaryClock = OpeningClock()
         idleSleep.stop()
         sleepConfigMonitor = nil
         timer?.invalidate()
@@ -127,20 +153,6 @@ final class AppModel: ObservableObject {
     /// The last continuation check (shown on demand in settings).
     @Published private(set) var lastContinuationRun: ContinuationRun?
 
-    /// Auto-continue switch. Turning it off (or pausing) cancels everything not yet sent; already accepted turns
-    /// keep running in their conversation.
-    func setAutoContinue(_ on: Bool) {
-        guard apply({
-            if on && !$0.automation.autoContinue { $0.automation.autoContinueSince = Date() }
-            $0.automation.autoContinue = on
-        }) else { return }
-        store.log("config", on ? "continue.on" : "continue.off", on ? "开启额度恢复后自动继续" : "关闭额度恢复后自动继续")
-    }
-
-    func setAutoContinueHours(_ hours: Int) {
-        apply { $0.automation.autoContinueHours = min(ContinuationPlanner.maxHours, max(ContinuationPlanner.minHours, hours)) }
-    }
-
     /// Debug log: only changes (new decision code, reads starting/stopping to fail), never every poll.
     private func logTransitions(_ s: StatusSnapshot) {
         let code = s.action.reason.code
@@ -176,16 +188,149 @@ final class AppModel: ObservableObject {
 
     // MARK: - Settings that apply immediately
 
-    @Published private(set) var newPlanDraft: RefreshProfile?
-    @Published private var dismissedSetup = false
-    var needsOnboarding: Bool { !dismissedSetup && snapshot?.config.needsOnboarding == true }
+    var needsOnboarding: Bool { snapshot?.config.needsOnboarding == true }
+    private var openingBase = AppConfig()
+    @Published var draft = OpeningDraft(AppConfig()) {
+        didSet { if oldValue != draft { draftError = nil; savedAt = nil } }
+    }
+    @Published private(set) var draftError: String?
+    @Published private(set) var savedAt: Date?
+    @Published private(set) var editorGeneration = UUID()
+    private var savedDraft: OpeningDraft { OpeningDraft(openingBase) }
+    var hasChanges: Bool { draft != savedDraft }
+    var needsConfirmation: Bool {
+        draft.requiresConfirmation(from: savedDraft) || (openingBase.automation.openingAccepted && openingBase.strategy?.id != "targets")
+    }
+
+    /// Never rebase a pending edit onto a different plan, strategy or grant. Only immediate controls
+    /// may advance the baseline; a revocation must also erase any grant in the in-memory editor.
+    private func observeConfig(_ current: AppConfig) {
+        guard current != openingBase else { return }
+        if !hasChanges { resetDraft(to: current); return }
+        var allowed = openingBase
+        allowed.revision = current.revision
+        allowed.updatedAt = current.updatedAt
+        allowed.updatedBy = current.updatedBy
+        allowed.language = current.language
+        allowed.keepAwakeOnAC = current.keepAwakeOnAC
+        allowed.automation.notifications = current.automation.notifications
+        allowed.automation.launchAtLogin = current.automation.launchAtLogin
+        allowed.automation.backgroundRequests = current.automation.backgroundRequests
+        allowed.automation.ruleVersion = current.automation.ruleVersion
+        allowed.paused = current.paused
+        allowed.pausedUntil = current.pausedUntil
+        if !current.automation.autoContinue && openingBase.automation.autoContinue {
+            allowed.automation.autoContinue = false
+            allowed.automation.autoContinueSince = current.automation.autoContinueSince
+            draft.continuation = false
+            draft.settings.allowDelayedContinuation = false
+        }
+        if allowed == current { openingBase = current }
+        else { draftError = conflictMessage }
+    }
+
+    private var conflictMessage: String {
+        tr("设置已在别处更改。草稿已保留，请还原后重新编辑。", "Settings changed elsewhere. Your draft is intact. Revert to load the latest settings before editing again.")
+    }
+
+    private func resetDraft(to config: AppConfig) {
+        openingBase = config
+        draft = OpeningDraft(config)
+        draftError = nil
+        savedAt = nil
+        editorGeneration = UUID()
+    }
+
+    /// Discard is local and never writes. Even a corrupt file must not trap someone in the editor.
+    func revertDraft() {
+        resetDraft(to: reloadCached() ?? snapshot?.config ?? openingBase)
+    }
+
+    func changeMode(_ mode: OpeningMode) {
+        draft.changeMode(mode, saved: savedDraft)
+    }
+
+    func setContinuation(_ on: Bool) {
+        if !on && snapshot?.config.automation.autoContinue == true {
+            guard apply({ $0.automation.autoContinue = false; $0.automation.autoContinueSince = nil }) else {
+                draftError = lastError; return
+            }
+            store.log("config", "continue.off", "关闭额度恢复后自动继续")
+        }
+        draft.continuation = on
+        if !on { draft.settings.allowDelayedContinuation = false }
+    }
+
+    func selectProfile(id: String) {
+        guard let p = draft.choices.first(where: { $0.id == id }) else { draftError = conflictMessage; return }
+        changeMode(.scheduled)
+        draft.select(p)
+    }
+
+    func newProfile(copying base: RefreshProfile?) {
+        guard !draft.creating else { return }
+        var number = 1, name = tr("我的方案", "My plan")
+        while draft.nameIssue(name, excluding: nil) != nil {
+            number += 1; name = tr("方案 \(number)", "Plan \(number)")
+        }
+        let p = RefreshProfile(name: name, workBlocks: base?.workBlocks ?? [], refreshTimes: base?.refreshTimes ?? [],
+                               continueAt: base?.continueAt ?? [])
+        draft.select(p)
+        changeMode(.scheduled)
+        draft.creating = true
+    }
+
+    func deleteDraftProfile(id: String) {
+        guard draft.profiles.count > 1, draft.activeID == id else { return }
+        draft.profiles.removeAll { $0.id == id }
+        draft.activeID = draft.profiles.first?.id
+    }
+
+    /// One compare-and-swap for the entire page. `enable` is only accepted during first-run setup.
+    @discardableResult func saveDraft(confirmed: Bool = false, enable: Bool? = nil) -> Bool {
+        guard (enable != nil) == needsOnboarding, hasChanges || enable != nil else { return false }
+        if let issue = draft.issue { draftError = issue; return false }
+        guard !needsConfirmation || confirmed else { return false }
+        let base = openingBase, value = draft, now = Date()
+        let saved: AppConfig
+        do {
+            saved = try store.update(expectRevision: base.revision, by: "app", now: now) { config in
+                guard config == base else { throw StoreError.revisionConflict(expected: base.revision, actual: config.revision) }
+                if value.profiles != base.effectiveProfiles || value.activeID != base.activeProfile?.id {
+                    config.profiles = value.profiles
+                    if let i = config.profiles.firstIndex(where: { $0.id == value.activeID }) {
+                        config.profiles[i].name = config.profiles[i].name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    config.activeProfileID = value.activeID
+                    config.syncPlanFromActiveProfile()
+                }
+                config.applyOpening(value.settings, continuation: value.continuation, at: now)
+                config.automation.autoContinueHours = min(ContinuationPlanner.maxHours, max(ContinuationPlanner.minHours, value.hours))
+                if let enable {
+                    config.onboardedAt = now
+                    config.automation.backgroundRequests = enable
+                    if enable { config.automation.ruleVersion = AutomationConsent.currentRuleVersion }
+                }
+            }
+        } catch StoreError.revisionConflict {
+            reloadCached(); draftError = conflictMessage; return false
+        } catch {
+            draftError = tr("保存失败：", "Could not save: ") + String(describing: error); return false
+        }
+        guard reloadAfterSaving(saved), let current = snapshot?.config else { draftError = lastError; return false }
+        resetDraft(to: current)
+        savedAt = now
+        store.log("config", "opening.saved", "保存开窗设置：\(current.opening.mode.displayName) · \(value.scope)")
+        if schedulerRunning { refresh(dispatch: automationSwitch) }
+        return true
+    }
 
     @Published private(set) var loginItemEnabled = LoginItem.isEnabled
 
     /// Turning automatic opening on accepts the current machine rule: this Mac's plan, using whichever eligible
     /// personal Plus login Codex currently has (no long-term account binding, launch scope 12-26).
     func setAutomation(_ on: Bool, clearPause: Bool = false) {
-        guard apply({
+        guard apply(expectRevision: on ? snapshot?.config.revision : nil, {
             $0.automation.backgroundRequests = on
             // Switching on means "run my plan" (review 12-26: on + no strategy only observed, but looked green).
             if on && $0.strategy == nil { $0.strategy = StrategySelection(id: "targets") }
@@ -193,7 +338,7 @@ final class AppModel: ObservableObject {
             if on && clearPause { $0.paused = false }
         }) else { return }
         store.log("config", on ? "automation.on" : "automation.off", on ? "开启自动开窗" : "关闭自动开窗")
-        if on { refresh() }
+        if on && schedulerRunning { refresh() }
     }
 
     /// The menu panel's “Enable” switch. On = automatic opening accepted under the
@@ -258,69 +403,6 @@ final class AppModel: ObservableObject {
         return FileManager.default.isExecutableFile(atPath: p) ? p : nil
     }
 
-    /// Only the first-run screen can request setup preferences. Later drafts are schedule-only.
-    struct SetupOptions {
-        let enableAutomation: Bool
-        let launchAtLogin: Bool
-        let notifications: Bool
-    }
-
-    func cancelPlanCreation() {
-        newPlanDraft = nil
-        guard needsOnboarding else { return }
-        dismissedSetup = true
-        // Leave a way back to the tabs even if the settings file is temporarily unwritable.
-        apply(expectRevision: snapshot?.config.revision) { config in
-            if config.needsOnboarding { config.onboardedAt = Date() }
-        }
-    }
-
-    func nameIssue(_ name: String, excluding id: String? = nil) -> String? {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return tr("请填写方案名称。", "Enter a plan name.") }
-        if trimmed.rangeOfCharacter(from: .controlCharacters) != nil {
-            return tr("名称不能含控制字符。", "Remove control characters from the name.")
-        }
-        if profiles.contains(where: { $0.id != id && $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed }) {
-            return tr("已有同名方案，请换个名称。", "That plan name is already in use. Choose another.")
-        }
-        return nil
-    }
-
-    /// Return a local, actionable error without dismissing the editor or polluting the menu bar.
-    func saveNewProfile(_ profile: RefreshProfile, setup: SetupOptions? = nil) -> String? {
-        guard let config = snapshot?.config, (setup != nil ? needsOnboarding : newPlanDraft?.id == profile.id),
-              !profiles.contains(where: { $0.id == profile.id }) else {
-            return tr("方案已变化，请返回计划页重试。", "Plans changed. Return to Plan and try again.")
-        }
-        if let issue = nameIssue(profile.name) { return issue }
-        var p = profile
-        p.name = p.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let saved: AppConfig
-        do {
-            saved = try store.update(expectRevision: config.revision, by: "app") { current in
-                current.upsertProfile(p, activate: true)
-                guard let setup else { return }
-                if current.strategy == nil { current.strategy = StrategySelection(id: "targets") }
-                current.automation.backgroundRequests = setup.enableAutomation
-                current.automation.notifications = setup.notifications
-                if setup.enableAutomation { current.automation.ruleVersion = AutomationConsent.currentRuleVersion }
-                current.onboardedAt = Date()
-            }
-        } catch StoreError.revisionConflict {
-            reloadCached()
-            return nameIssue(p.name) ?? tr("设置刚刚有变动，请核对后再保存。", "Settings changed. Review the draft and save again.")
-        } catch { return tr("保存失败：", "Could not save: ") + String(describing: error) }
-        guard reloadAfterSaving(saved) else { return lastError ?? tr("无法确认保存结果。", "Could not verify the save.") }
-        newPlanDraft = nil
-        if let setup {
-            if setup.notifications { Notifier.requestAuthorization() }
-            if LoginItem.isAvailable { setLaunchAtLogin(setup.launchAtLogin) }
-            if schedulerRunning { refresh(dispatch: setup.enableAutomation) }
-        }
-        return nil
-    }
-
     /// Older configs planned per weekday; profiles apply every day (user decision 2026-12-25).
     private func migrateIfNeeded() {
         guard let config = try? store.load(), config.profiles.isEmpty, !config.effectiveProfiles.isEmpty else { return }
@@ -334,83 +416,6 @@ final class AppModel: ObservableObject {
 
     var profiles: [RefreshProfile] { snapshot?.config.effectiveProfiles ?? [] }
     var activeProfile: RefreshProfile? { snapshot?.config.activeProfile }
-
-    /// Auto-save from the editor (the edited profile is always the active one).
-    enum ProfileSaveResult: Equatable {
-        case saved(Date, revision: Int)
-        /// The stored profile changed since the editor loaded it (e.g. CLI); nothing was written.
-        case conflict(RefreshProfile)
-        case failed(String)
-    }
-
-    /// Writes only the edited fields (work time, refresh times), and only if the stored profile still matches
-    /// `base` — the version the editor started from. A newer change made elsewhere is never silently overwritten.
-    func saveProfileEdit(base: RefreshProfile, edited: RefreshProfile, expectRevision: Int? = nil) -> ProfileSaveResult {
-        enum EditError: Error { case conflict(RefreshProfile), inactive }
-        let saved: AppConfig
-        do {
-            saved = try store.update(expectRevision: expectRevision, by: "app") { config in
-                switch config.applyProfileEdit(base: base, edited: edited) {
-                case .applied: break
-                case .conflict(let current): throw EditError.conflict(current)
-                case .inactive: throw EditError.inactive
-                }
-            }
-        } catch EditError.conflict(let current) {
-            reloadCached()
-            return .conflict(current)
-        } catch EditError.inactive {
-            reloadCached()
-            return .failed(tr("方案已切换或删除。", "The plan was switched or deleted."))
-        } catch StoreError.revisionConflict {
-            reloadCached()
-            return .failed(tr("设置已更改，已保留最新内容。", "Settings changed; your latest changes were kept."))
-        } catch {
-            return .failed("\(error)")
-        }
-        guard reloadAfterSaving(saved) else {
-            return .failed(lastError ?? tr("无法确认已保存的方案。", "Could not verify the saved plan."))
-        }
-        store.log("config", "profile.saved", "方案「\(activeProfile?.name ?? edited.name)」：工作 \(edited.workBlocks.map(\.description).joined(separator: ",")) 刷新 \(edited.refreshTimes.map(\.description).joined(separator: ","))")
-        return .saved(Date(), revision: saved.revision)
-    }
-
-    private struct MissingProfile: Error, CustomStringConvertible {
-        var description: String { tr("方案已删除，请检查最新内容。", "The plan was deleted. Please check the latest values.") }
-    }
-
-    func activateProfile(id: String) {
-        guard apply({
-            guard $0.selectProfileOrTemplate(id: id) else { throw MissingProfile() }
-        }) else { return }
-        store.log("config", "profile.activated", "切换到方案「\(activeProfile?.name ?? id)」")
-    }
-
-    func newProfile(copying base: RefreshProfile?) {
-        guard newPlanDraft == nil, !needsOnboarding else { return }
-        let names = Set(profiles.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) })
-        var number = 1
-        var name = tr("我的方案", "My plan")
-        while names.contains(name) {
-            number += 1
-            name = tr("方案 \(number)", "Plan \(number)")
-        }
-        newPlanDraft = RefreshProfile(name: name, workBlocks: base?.workBlocks ?? [], refreshTimes: base?.refreshTimes ?? [],
-                                      continueAt: base?.continueAt ?? [])
-    }
-
-    @discardableResult
-    func renameProfile(id: String, to name: String) -> Bool {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let issue = nameIssue(trimmed, excluding: id) { lastError = issue; return false }
-        // Never upsert a snapshot: another writer may have removed the plan or revoked its marks.
-        return apply { config in
-            guard let i = config.profiles.firstIndex(where: { $0.id == id }) else { throw MissingProfile() }
-            config.profiles[i].name = trimmed
-        }
-    }
-
-    func deleteProfile(id: String) { apply { $0.removeProfile(id: id) } }
 
     /// Read timing metadata once per analysis. The editor can preview different scopes locally on the same sample.
     func loadHabitHistory(days: Int, completion: @escaping (Result<[DateInterval], Error>) -> Void) {
@@ -476,6 +481,19 @@ final class AppModel: ObservableObject {
 
     private func updateActivity(_ config: AppConfig) {
         let wanted = schedulerRunning && config.automation.openingAccepted && config.strategy != nil
+        let watchBoundary = wanted && !config.paused && config.opening.mode == .scheduled && config.opening.missed == .skip
+        if watchBoundary, boundaryTimer == nil {
+            observeBoundary()
+            let tick = Timer(timeInterval: 4, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.observeBoundary() }
+            }
+            RunLoop.main.add(tick, forMode: .common)
+            boundaryTimer = tick
+        } else if !watchBoundary, let tick = boundaryTimer {
+            tick.invalidate()
+            boundaryTimer = nil
+            boundaryClock = OpeningClock()
+        }
         if wanted, activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                                                              reason: "按计划在到点时开窗")
@@ -489,17 +507,19 @@ final class AppModel: ObservableObject {
     private func schedulePlanTimer(_ s: StatusSnapshot) {
         planTimer?.invalidate()
         planTimer = nil
-        var nextCheck = s.action.nextCheck
-        // These are read-only observations of exhaustion/recovery, not triggers to continue a conversation.
-        if s.config.automation.autoContinue, s.window.phase == .active, let r = s.window.resetsAt {
-            let afterReset = r.addingTimeInterval(60)
-            nextCheck = min(nextCheck ?? afterReset, afterReset)
-            if (s.window.usedPercent ?? 0) >= 90 { nextCheck = min(nextCheck!, s.now.addingTimeInterval(180)) }
+        var checks = [s.action.nextCheck].compactMap { $0 }
+        if s.window.phase == .active, let reset = s.window.resetsAt {
+            checks.append(reset)
+            if s.config.automation.autoContinue, (s.window.usedPercent ?? 0) >= 90 {
+                checks.append(s.now.addingTimeInterval(180))
+            }
         }
-        guard let next = nextCheck else { return }
+        if case .fixed(let reset) = s.reading?.weeklyResetEvidence { checks.append(reset) }
+        guard let next = checks.filter({ $0 > s.now }).min() else { return }
         let delay = next.timeIntervalSince(Date())
-        guard delay > 5, delay < Self.pollSeconds else { return }
-        let t = Timer(timeInterval: delay + 1, repeats: false) { [weak self] _ in
+        // Even a reset a second away (or crossed while reading) must not wait another ten minutes.
+        guard delay <= Self.pollSeconds else { return }
+        let t = Timer(timeInterval: max(0.5, delay + 0.5), repeats: false) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
         t.tolerance = 1
@@ -507,30 +527,47 @@ final class AppModel: ObservableObject {
         planTimer = t
     }
 
-    /// When automation is on and the engine says "now", run the executor (it re-reads twice and re-decides itself).
-    private func maybeAnchor(_ s: StatusSnapshot) {
+    /// Skip mode observes a clock edge independently of the quota poll. A fresh poll after the edge
+    /// already forecasts tomorrow. Only the executor's own fresh reads may authorize this exact target.
+    private func observeBoundary() {
+        guard schedulerRunning, let s = snapshot else { return }
+        if let target = observedTarget(at: Date(), config: s.config) { maybeAnchor(s, expectedTarget: target) }
+    }
+
+    func observedTarget(at now: Date, config: AppConfig) -> Date? {
+        guard config.opening.configured, config.opening.mode == .scheduled, config.opening.missed == .skip,
+              config.automation.openingAccepted, config.strategy != nil, !config.isPaused(at: now) else {
+            boundaryClock = OpeningClock()
+            return nil
+        }
+        return boundaryClock.check(at: now, config: config, busy: isAnchoring)?.expectedTarget
+    }
+
+    private func maybeAnchor(_ s: StatusSnapshot, expectedTarget: Date? = nil) {
         let c = s.config
-        guard c.automation.openingAccepted, !c.isPaused(at: Date()), c.strategy != nil, !isAnchoring, s.source == "live" else { return }
-        // Same verdict the overview and menu show (review 12-26 v2).
-        guard s.executability.canSend else { return }
-        let due: Bool
-        switch s.action {
-        case .anchorNow:
-            due = true
-        case .wait(_, let planned, let reason):
-            due = reason.code == "engine.confirm_first" || (planned.map { $0.timeIntervalSince(s.now) <= 30 } ?? false)
+        guard schedulerRunning, c.automation.openingAccepted, !c.isPaused(at: Date()), c.strategy != nil, !isAnchoring else { return }
+        if c.opening.mode == .scheduled && c.opening.missed == .skip {
+            guard expectedTarget != nil, SendGate.ruleBlock(config: c, now: Date(), ledgerCorrupt: ledgerCorrupt) == nil else { return }
+        } else {
+            guard expectedTarget == nil, s.source == "live", s.executability.canSend else { return }
+            if case .wait(_, let planned, let reason) = s.action {
+                guard reason.code == "engine.confirm_first" || (planned.map { $0.timeIntervalSince(s.now) <= 30 } ?? false) else { return }
+            }
+            if let block = AnchorPolicy.blockReason(store.loadAnchorLedger(), now: Date(), windowLength: 300 * 60, accountTag: s.reading?.accountTag) {
+                lastExecutorReason = block
+                return
+            }
         }
-        guard due else { return }
-        if let block = AnchorPolicy.blockReason(store.loadAnchorLedger(), now: Date(), windowLength: 300 * 60, accountTag: s.reading?.accountTag) {
-            lastExecutorReason = block
-            return
-        }
+        let signature = c.dispatchSignature
         isAnchoring = true
         let store = self.store
         DispatchQueue.global(qos: .utility).async {
             let result: AnchorRunResult
             do {
-                result = try AnchorExecutor.live(store: store, clientVersion: AppModel.version).run(trigger: .scheduled)
+                result = try AnchorExecutor.live(store: store, clientVersion: AppModel.version)
+                    .run(trigger: .scheduled, expectedTarget: expectedTarget) { _ in
+                        (try? store.load().dispatchSignature) == signature
+                    }
             } catch {
                 result = .skipped(Reason("executor.unavailable", "\(error)"), nil)
             }
@@ -610,6 +647,7 @@ final class AppModel: ObservableObject {
         }
         add(NSWorkspace.willSleepNotification) { [weak self] in
             guard let self else { return }
+            self.boundaryClock = OpeningClock()
             _ = try? self.store.updateState { $0.beginSleep(at: Date()) }
             self.store.log("power", "power.sleep", "系统进入睡眠")
         }

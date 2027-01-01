@@ -2,149 +2,11 @@ import QWSCore
 import Charts
 import SwiftUI
 
-/// Pick a profile, then shape it on the timeline. Changes save immediately.
-struct PlanView: View {
-    @EnvironmentObject var model: AppModel
-    @State private var renaming: RefreshProfile?
-    @State private var newName = ""
-    @State private var renameError: String?
-    @State private var confirmDelete = false
-    @State private var resetCandidate: (profile: RefreshProfile, revision: Int)?
-    @State private var resetError: String?
-    @State private var showingGuide = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            profileBar
-            if let resetError {
-                Text(resetError).font(.caption).foregroundStyle(.red)
-            }
-            if let p = model.activeProfile {
-                if p.isEmpty && model.profiles.count > 1 {
-                    Text(tr("当前方案为空。可从上方切回已有方案，或直接编辑时间轴。", "This plan is empty. Choose a saved plan above or edit the timeline."))
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                ProfileEditor(profile: p).id(p.id)
-            } else {
-                Card {
-                    Text(tr("还没有方案", "No plan yet")).font(.headline)
-                    Button(tr("新建方案", "New plan")) { model.newProfile(copying: nil) }
-                }
-            }
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .sheet(item: $renaming) { p in
-            VStack(alignment: .leading, spacing: 12) {
-                Text(tr("重命名方案", "Rename plan")).font(.headline)
-                TextField(tr("方案名称", "Plan name"), text: $newName).frame(width: 280)
-                    .onChange(of: newName) { _ in renameError = nil }
-                if let renameError { Text(renameError).font(.caption).foregroundStyle(.red).frame(width: 280, alignment: .leading) }
-                HStack {
-                    Spacer()
-                    Button(tr("取消", "Cancel")) { renaming = nil }.keyboardShortcut(.cancelAction)
-                    Button(tr("好", "OK")) { finishRename(p) }.keyboardShortcut(.defaultAction)
-                }
-            }
-            .padding(18)
-        }
-        .confirmationDialog(tr("删除方案「\(model.activeProfile?.name ?? "")」？", "Delete plan “\(model.activeProfile?.name ?? "")”?"), isPresented: $confirmDelete) {
-            Button(tr("删除", "Delete"), role: .destructive) { if let id = model.activeProfile?.id { model.deleteProfile(id: id) } }
-        }
-    }
-
-    private var profileBar: some View {
-        HStack(spacing: 10) {
-            Text(tr("方案", "Plan")).font(.system(size: 13, weight: .semibold))
-            Picker("", selection: Binding(get: { model.activeProfile?.id ?? "" }, set: { model.activateProfile(id: $0) })) {
-                if model.activeProfile == nil { Text(tr("选择方案", "Choose plan")).tag("") }
-                ForEach(model.snapshot?.config.selectableProfiles ?? []) { p in Text(p.name).tag(p.id) }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(maxWidth: 220)
-            Menu {
-                Button(tr("复制当前方案", "Duplicate current plan")) { model.newProfile(copying: model.activeProfile) }
-                    .disabled(model.activeProfile == nil)
-                Button(tr("新建空白方案", "New empty plan")) { model.newProfile(copying: nil) }
-                Divider()
-                Button(tr("重命名…", "Rename…")) {
-                    renameError = nil
-                    newName = model.activeProfile?.name ?? ""
-                    renaming = model.activeProfile
-                }
-                .disabled(model.activeProfile == nil)
-                if let config = model.snapshot?.config, let p = config.activeProfile, p.id == AppConfig.standardDayID {
-                    Button(tr("重置默认方案…", "Reset default plan…")) {
-                        resetError = nil
-                        resetCandidate = (p, config.revision)
-                    }
-                }
-                Button(tr("删除…", "Delete…"), role: .destructive) { confirmDelete = true }
-                    .disabled(model.profiles.count <= 1)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel(tr("方案操作", "Plan actions"))
-            .help(tr("方案操作", "Plan actions"))
-            .confirmationDialog(tr("重置默认方案？", "Reset the default plan?"), isPresented: Binding(
-                get: { resetCandidate != nil }, set: { if !$0 { resetCandidate = nil } }
-            ), titleVisibility: .visible, presenting: resetCandidate) { candidate in
-                Button(tr("重置", "Reset"), role: .destructive) {
-                    let p = candidate.profile
-                    let defaults = RefreshProfile.standardDay(id: p.id, name: p.name)
-                    switch model.saveProfileEdit(base: p, edited: defaults, expectRevision: candidate.revision) {
-                    case .saved: resetError = nil
-                    case .conflict: resetError = tr("未重置：方案已更改，请核对后重试。", "Not reset: the plan changed. Review it and try again.")
-                    case .failed(let reason): resetError = tr("未重置：", "Not reset: ") + reason
-                    }
-                }
-                Button(tr("取消", "Cancel"), role: .cancel) {}
-            } message: { _ in
-                Text(tr("开窗将恢复为 05:00、10:00、15:00、20:00，工作时间恢复为 08–12、13–18、18–23。本方案的续跑标记会清除，名称和其他方案不变。", "Restore openings to 05:00, 10:00, 15:00 and 20:00, and work hours to 08–12, 13–18 and 18–23. This plan’s continuation marks will be cleared. Its name and other plans stay unchanged."))
-            }
-            Spacer()
-            Button { showingGuide.toggle() } label: {
-                Label(tr("设置指引", "Plan guide"), systemImage: "questionmark.circle")
-            }
-            .buttonStyle(.borderless)
-            .popover(isPresented: $showingGuide) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(tr("什么时候开窗？", "When should I open a window?")).font(.headline)
-                    Text(tr("想在 10:00 恢复额度，就设 05:00 开窗。窗口从第一次计费请求开始，持续 5 小时。", "Want fresh quota at 10:00? Schedule 05:00. The first counted request starts the five-hour window."))
-                    Text(tr("点「开窗」行的空白处加时间，拖动标签改时间。在「工作」行拖出忙碌时段，可获得推荐。", "Click empty space on Openings to add a time; drag a label to move it. Drag out busy hours on Work for a recommendation."))
-                    Text(tr("要在开窗时续跑，点标签选「开窗＋继续」，并在概览允许自动继续；否则只开窗。", "To resume interrupted work at that time, choose Open + continue on the label and allow continuation in Overview. Otherwise it just opens."))
-                }
-                .font(.callout).fixedSize(horizontal: false, vertical: true).padding(16).frame(width: 360)
-            }
-        }
-    }
-
-    private func finishRename(_ p: RefreshProfile) {
-        if let issue = model.nameIssue(newName, excluding: p.id) { renameError = issue; return }
-        if model.renameProfile(id: p.id, to: newName) { renaming = nil }
-        else { renameError = model.lastError }
-    }
-}
-
-/// Timeline + recommendations for one profile. Used by the plan page and the first-run setup.
-///
-/// Saving (review 12-26, P1): the editor remembers `base`, the stored version it started from, and writes only
-/// the edited fields (work time, refresh times) if the stored profile still equals `base`. Changes made elsewhere
-/// (CLI, rename) are adopted while the editor has nothing unsaved; a real clash shows a choice instead of
-/// silently overwriting. "已保存" appears only after the write succeeded.
+/// Timeline and recommendations edit the same in-memory profile. Only OpeningFooter can save it.
 struct ProfileEditor: View {
     @EnvironmentObject var model: AppModel
-    @State var profile: RefreshProfile
-    /// When false (first-run setup), edits stay local until the caller saves them.
-    var autoSave = true
-    var onChange: (RefreshProfile) -> Void = { _ in }
+    @Binding var profile: RefreshProfile
 
-    @State private var base: RefreshProfile?
-    @State private var saveState: SaveState = .idle
     @State private var habitState: HabitState = .idle
     @State private var habitScope: HabitScope = .allDay
     @State private var habitHistory: (intervals: [DateInterval], observedAt: Date)?
@@ -154,11 +16,8 @@ struct ProfileEditor: View {
 
     private var planZone: String { (model.snapshot?.config.plan.calendar() ?? .current).timeZone.identifier }
 
-    /// One step, scoped to this editor. A stored recommendation can only be undone at the exact revision it wrote.
-    @State private var recommendationUndo: (before: RefreshProfile, applied: RefreshProfile, revision: Int?)?
+    @State private var recommendationUndo: (before: RefreshProfile, applied: RefreshProfile)?
     @State private var showNotes = false
-
-    enum SaveState: Equatable { case idle, saved(Date), conflict(RefreshProfile), failed(String) }
 
     enum HabitState {
         case idle, loading
@@ -169,7 +28,7 @@ struct ProfileEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Card {
-                TimelineEditor(profile: $profile) { p in commit(p) }
+                TimelineEditor(profile: $profile, everyOpening: model.draft.continuation && model.draft.settings.everyScheduled) { _ in recommendationUndo = nil }
                 statusLine
             }
             Card(tr("推荐开窗时间", "Recommended openings"), trailing: recommendationUndo.map { _ in
@@ -183,13 +42,11 @@ struct ProfileEditor: View {
                     Divider()
                     habitRow
                 }
-                .disabled(autoSave && base.map { !sameSchedule($0, profile) } == true)
                 Divider()
                 IntensityChart(profile: profile)
             }
         }
         .onAppear {
-            if base == nil { base = profile }
             recompute(profile.workBlocks)
         }
         .onChange(of: profile.workBlocks) { blocks in
@@ -200,10 +57,6 @@ struct ProfileEditor: View {
         .onChange(of: model.language) { _ in updateHabitPreview() }
         .onChange(of: model.snapshot?.reading?.accountTag) { _ in resetHabitAnalysis() }
         .onDisappear { resetHabitAnalysis() }
-        .onChange(of: model.activeProfile) { stored in adoptExternal(stored) }
-        .onChange(of: model.snapshot?.config.revision) { revision in
-            if autoSave, recommendationUndo?.revision != revision { recommendationUndo = nil }
-        }
     }
 
     /// The recommender searches thousands of sets (a few hundred ms): run it off the main thread, keep the latest.
@@ -216,68 +69,15 @@ struct ProfileEditor: View {
         }
     }
 
-    // MARK: Saving
-
-    private enum EditIntent { case manual, recommendation, undo(Int?) }
-
-    private func commit(_ p: RefreshProfile, intent: EditIntent = .manual) {
-        let previous = profile
-        recommendationUndo = nil  // A new edit replaces the one-step undo, even if that edit fails.
-        var writtenRevision: Int?
-        if autoSave {
-            let expected: Int?
-            if case .undo(let revision) = intent { expected = revision } else { expected = nil }
-            switch model.saveProfileEdit(base: base ?? previous, edited: p, expectRevision: expected) {
-            case .saved(let at, let revision):
-                writtenRevision = revision
-                saveState = .saved(at)
-            case .conflict(let current):
-                if case .manual = intent { saveState = .conflict(current) }
-                else {
-                    // Never offer to override a newer CLI edit with a stale recommendation/undo.
-                    profile = current
-                    base = current
-                    saveState = .failed(tr("方案已更改，已载入最新内容。", "The plan changed; its latest settings were loaded."))
-                }
-                return
-            case .failed(let message):
-                saveState = .failed(message)
-                return
-            }
-        }
-        // Recommendations and their undo only change the displayed schedule AFTER a successful save (or in a draft).
+    private func adopt(_ p: RefreshProfile) {
+        recommendationUndo = (profile, p)
         profile = p
-        base = p
-        onChange(p)
-        if case .recommendation = intent { recommendationUndo = (previous, p, writtenRevision) }
     }
 
-    private func sameSchedule(_ a: RefreshProfile, _ b: RefreshProfile) -> Bool {
-        a.id == b.id && a.workBlocks == b.workBlocks && a.refreshTimes == b.refreshTimes
-            && a.continueAt == b.continueAt && a.recommendationSource == b.recommendationSource
-    }
-
-    /// The stored profile changed (our own save, a rename, or the CLI).
-    private func adoptExternal(_ stored: RefreshProfile?) {
-        guard autoSave, let stored, stored.id == profile.id else { return }
-        if let undo = recommendationUndo, !sameSchedule(stored, undo.applied) { recommendationUndo = nil }
-        let unsaved = base.map { !sameSchedule($0, profile) } ?? false
-        if !unsaved {
-            profile = stored
-            base = stored
-        } else if base.map({ !sameSchedule(stored, $0) }) == true {
-            saveState = .conflict(stored)
-        }
-        profile.name = stored.name
-    }
-
-    /// Save state, then — quietly, grey, only when there is something — how parts of the plan interact (12-27:
-    /// inform, never block; no warning colours on every visit). Expands on click.
     private var statusLine: some View {
-        let notes = profile.notes(autoContinueOn: model.snapshot?.config.automation.autoContinue ?? false)
+        let notes = profile.notes(autoContinueOn: model.draft.continuation)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                if autoSave { saveStatus }
                 if !notes.isEmpty {
                     Button { showNotes.toggle() } label: {
                         Text(tr("\(notes.count) 处提示", "\(notes.count) note\(notes.count == 1 ? "" : "s")") + (showNotes ? " ▴" : " ▾"))
@@ -289,37 +89,6 @@ struct ProfileEditor: View {
                 ForEach(Array(notes.enumerated()), id: \.offset) { _, n in
                     Text("· " + n.message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var saveStatus: some View {
-        switch saveState {
-        case .idle:
-            EmptyView()
-        case .saved(let at):
-            Label(tr("已保存 \(UIText.time(at, .current))", "Saved \(UIText.time(at, .current))"), systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
-        case .failed(let message):
-            Label(tr("没有保存：", "Not saved: ") + message, systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
-        case .conflict(let current):
-            HStack(spacing: 8) {
-                Label(tr("这个方案刚在别处被修改（如命令行）。", "This plan was just changed elsewhere (e.g. the command line)."), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(Palette.warn)
-                Button(tr("载入最新", "Load latest")) {
-                    profile = current
-                    base = current
-                    saveState = .idle
-                }
-                .controlSize(.small)
-                Button(tr("用我的修改覆盖", "Keep my changes")) {
-                    base = current
-                    var mine = profile
-                    mine.name = current.name
-                    commit(mine)
-                }
-                .controlSize(.small)
             }
         }
     }
@@ -405,7 +174,7 @@ struct ProfileEditor: View {
                     Menu {
                         Button(tr("用常用时段替换工作时间", "Replace work hours with usual hours")) {
                             // A separate, explicit edit: keep the opening times and continuation marks intact.
-                            commit(profile.with(workBlocks: rec.workBlocks), intent: .recommendation)
+                            adopt(profile.with(workBlocks: rec.workBlocks))
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -421,7 +190,7 @@ struct ProfileEditor: View {
             Pill(text: tr("已采用", "In use"), color: Palette.good, systemImage: "checkmark")
         } else {
             Button(tr("采用", "Use")) {
-                commit(profile.adopting(openings: openings, from: source), intent: .recommendation)
+                adopt(profile.adopting(openings: openings, from: source))
             }
             .buttonStyle(.bordered).controlSize(.small)
             .help(openings.isEmpty ? tr("取消计划开窗，保留工作时段。", "Clear scheduled openings; keep work hours.")
@@ -474,11 +243,11 @@ struct ProfileEditor: View {
     }
 
     private func undoRecommendation() {
-        guard let undo = recommendationUndo, sameSchedule(profile, undo.applied) else {
-            recommendationUndo = nil
-            return
-        }
-        commit(undo.before, intent: .undo(undo.revision))
+        defer { recommendationUndo = nil }
+        guard let undo = recommendationUndo else { return }
+        var before = undo.before, applied = undo.applied
+        before.name = profile.name; applied.name = profile.name
+        if profile == applied { profile = before }
     }
 }
 
@@ -486,7 +255,7 @@ struct ProfileEditor: View {
 /// From local readings (no conversation data). Unit: 5-hour windows per hour.
 struct IntensityChart: View {
     @EnvironmentObject var model: AppModel
-    var profile: RefreshProfile
+    var profile: RefreshProfile?
     @State private var weeks = 4
     @State private var metric: QuotaMetric = .intensity
     @State private var hoverHour: Double?
@@ -508,7 +277,7 @@ struct IntensityChart: View {
             if let d = data, d.daysWithData > 0 {
                 let runs = d.runs(for: metric), yMax = metric.upperBound(peak: d.peak)
                 Chart {
-                    ForEach(profile.workBlocks, id: \.self) { b in
+                    ForEach(profile?.workBlocks ?? [], id: \.self) { b in
                         RectangleMark(xStart: .value("s", Double(b.start.minuteOfDay) / 60), xEnd: .value("e", Double(b.end.minuteOfDay) / 60))
                             .foregroundStyle(Palette.workFill.opacity(0.45))
                     }
@@ -518,28 +287,23 @@ struct IntensityChart: View {
                             if let value = s.value(for: metric) {
                                 if run.count == 1 {
                                     PointMark(x: .value("h", hour), y: .value(metric.label, value))
-                                        .symbolSize(16).foregroundStyle(metric.color)
+                                        .symbolSize(10).foregroundStyle(metric.color)
                                 } else {
                                     LineMark(x: .value("h", hour), y: .value(metric.label, value), series: .value("segment", index))
-                                        .interpolationMethod(.monotone)
-                                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                                        .interpolationMethod(metric == .intensity ? .monotone : .stepCenter)
+                                        .lineStyle(metric.chartStroke)
                                         .foregroundStyle(metric.color)
                                 }
                             }
                         }
                     }
-                    ForEach(d.slots, id: \.minuteOfDay) { s in
-                        if s.hadLimitedReading {
-                            RuleMark(xStart: .value("", Double(s.minuteOfDay) / 60), xEnd: .value("", Double(s.minuteOfDay + d.slotMinutes) / 60), y: .value("", yMax * 0.025))
-                                .lineStyle(StrokeStyle(lineWidth: 3, dash: [2, 2])).foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(profile.windowStarts, id: \.self) { t in
+                    ForEach(profile?.windowStarts ?? [], id: \.self) { t in
                         RuleMark(x: .value("r", Double(t.minuteOfDay) / 60))
                             .foregroundStyle(Palette.refreshSolid.opacity(0.7))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 2]))
                     }
                 }
+                .quotaLimitBands(d.limitedHours)
                 .chartXScale(domain: 0...24)
                 .chartXAxis { AxisMarks(values: Array(stride(from: 0, through: 24, by: 3))) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)") } } }
                 .chartYScale(domain: 0...yMax)
@@ -557,6 +321,12 @@ struct IntensityChart: View {
                             .overlay(alignment: .topLeading) {
                                 if let h = hoverHour, h >= 0, h < 24 {
                                     let s = d.slots[Int(h * 60) / d.slotMinutes]
+                                    let center = Double(s.minuteOfDay + d.slotMinutes / 2) / 60
+                                    if let value = s.value(for: metric), let x = proxy.position(forX: center), let y = proxy.position(forY: value) {
+                                        let plot = geo[proxy.plotAreaFrame]
+                                        Circle().fill(metric.color).frame(width: 6, height: 6)
+                                            .position(x: plot.minX + x, y: plot.minY + y).allowsHitTesting(false)
+                                    }
                                     Text(slotDetail(s, width: d.slotMinutes)).font(.caption.monospacedDigit())
                                         .padding(3).background(Color(nsColor: .controlBackgroundColor)).allowsHitTesting(false)
                                 }
@@ -570,8 +340,8 @@ struct IntensityChart: View {
                     }
                 }
                 .frame(height: 110)
-                Text(tr("虚线：计划开窗 · 蓝底：工作时间 · 灰点线：曾受限（需求未知）· \(d.daysWithData) 天有读数",
-                        "Dashes: planned openings · blue: work time · grey dots: limited (demand unknown) · \(d.daysWithData) days with readings"))
+                Text((profile == nil ? "" : tr("虚线：计划开窗 · 蓝底：工作时间 · ", "Dashes: openings · blue: work · "))
+                    + tr("灰斜纹：受限 · \(d.daysWithData) 天有读数", "Grey stripes: limited · \(d.daysWithData) days with readings"))
                     .font(.caption2).foregroundStyle(.secondary)
             } else {
                 Text(tr("所选周数内暂无有效的 5 小时窗读数。三个指标共用本地额度记录。",
@@ -586,8 +356,13 @@ struct IntensityChart: View {
 
     private func slotDetail(_ slot: IntensitySlot, width: Int) -> String {
         let label = "\(LocalTime(minuteOfDay: slot.minuteOfDay))–\(LocalTime(minuteOfDay: slot.minuteOfDay + width))"
-        return label + " · " + (slot.value(for: metric).map { metric.label + " " + metric.displayValue($0) } ?? tr("无有效观测", "No usable data"))
-            + (slot.hadLimitedReading ? tr(" · 曾受限", " · limited") : "")
+        let value = slot.value(for: metric).map { metric.label + " " + metric.displayValue($0) } ?? tr("无有效观测", "No usable data")
+        let detail = label + " · " + value
+        if slot.limited > 0 {
+            let percent = slot.limited.formatted(.percent.precision(.fractionLength(0...1)))
+            return detail + tr(" · 观测时长中 \(percent) 受限，需求未知", " · Limited for \(percent) of observed time; demand unknown")
+        }
+        return detail + (slot.hadLimitedReading ? tr(" · 曾受限，需求未知", " · Limited reading; demand unknown") : "")
     }
 
     private func load() {
