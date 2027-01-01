@@ -51,7 +51,7 @@ public sealed class SmooTestWindow {
     public bool Ready(string caption) => Own(Button(caption));
     public bool Click(string caption) {
         // An accidental caption substitution cannot toggle authorizations or login registration.
-        if (!(new[]{"刷新额度","填入默认排程","按工作时段推荐","撤销推荐","预览草稿","保存预览","重新载入","开窗＋继续","新建方案","取消草稿"}).Contains(caption)) return false;
+        if (!(new[]{"刷新额度","填入默认排程","按工作时段推荐","撤销推荐","预览草稿","保存预览","保存","还原","重新载入","开窗＋继续","新建方案","取消草稿","自动开窗","每次开窗","自动延迟"}).Contains(caption)) return false;
         var button = Button(caption);
         return Own(button) && PostMessageW(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK, async: save opens a modal loop
     }
@@ -60,17 +60,18 @@ public sealed class SmooTestWindow {
     public bool OnPage(int index) {
         var tabs = Tabs();
         return Own(tabs) && Query(tabs, 0x1304) == 2 && Query(tabs, 0x130B) == index && // TCM_GETITEMCOUNT / GETCURSEL
-            Children(tabs).Any(w => Text(w) == (index == 0 ? "概览" : "计划")); // actual visible TabPage, not a loose form caption
+            Children(tabs).Any(w => index == 0 ? Text(w) == "概览" : Text(w) == "开窗" || Text(w) == "计划"); // actual visible TabPage
     }
     public bool ToPlan() {
         var tabs = Tabs();
         // Unlike TCM_SETCURSEL, SETCURFOCUS on ordinary tabs notifies WinForms (TCN_SELCHANGE).
         return Own(tabs) && OnPage(0) && PostMessageW(tabs, 0x1330, (IntPtr)1, IntPtr.Zero);
     }
-    public bool SettingsInOrder() {
+    public bool SettingsInOrder(bool modes) {
         int bottom = int.MinValue;
         var buttons = Children(main).Where(w => Class(w).IndexOf(".BUTTON.", StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
-        foreach (var name in new[]{"接电时防止自动睡眠", "开机自动启动", "开窗时可自动继续"}) {
+        var names = modes ? new[]{"接电时防止自动睡眠", "开机自动启动"} : new[]{"接电时防止自动睡眠", "开机自动启动", "开窗时可自动继续"};
+        foreach (var name in names) {
             var w = buttons.SingleOrDefault(b => Text(b).StartsWith(name + "：", StringComparison.Ordinal));
             if (!Own(w) || !GetWindowRect(w, out var r) || r.Top < bottom || r.Bottom <= r.Top) return false;
             bottom = r.Bottom;
@@ -135,7 +136,7 @@ function Wait-Captions([string[]]$Parts) {
 }
 function Press([string]$Button) { $null = Wait-UI { $ui.Click($Button) } }
 function Open-PlanPage {
-    $null = Wait-UI { $ui.OnPage(0) -and $ui.SettingsInOrder() }
+    $null = Wait-UI { $ui.OnPage(0) -and $ui.SettingsInOrder($hasOpeningModes) }
     Check (-not $ui.Ready('预览草稿')) 'Plan controls should not appear on Overview.'
     $null = Wait-UI { $ui.ToPlan() }
     $null = Wait-UI { $ui.OnPage(1) -and $ui.Ready('预览草稿') }
@@ -152,6 +153,8 @@ function Close-Desktop {
     if ($closed.Code -ne 0 -or $closed.Text -or $closed.ErrorText) { throw "WinForms [$phase]: unclean exit." }
 }
 
+$saveButton = if ($hasOpeningModes) { '保存' } else { '保存预览' }
+$cancelButton = if ($hasOpeningModes) { '还原' } else { '取消草稿' }
 $phase = 'offline launch'
 $initialTrace = Calls; $afterRefresh = $initialTrace + $okTrace; $initialHash = (Get-FileHash -LiteralPath $config).Hash
 $revision = 2; $savedRevision = $revision + 1
@@ -172,6 +175,14 @@ Assert-State $afterRefresh $initialHash
 
 $phase = 'default draft and preview'
 if ($hasScheduleParity) { Open-PlanPage }
+if ($hasOpeningModes) {
+    Wait-Captions @('开窗方式','定时开窗','沿用旧版','错过开窗时','指定标记点')
+    Press '自动开窗'; Wait-Captions @('无需打开 Codex','未保存 · 仍按原设置运行')
+    Check (-not $ui.Ready('填入默认排程')) 'Automatic mode should hide the schedule editor.'
+    Press '预览草稿'; Wait-Captions @("已预览修订 $revision",'电脑醒着时')
+    Assert-State $afterRefresh $initialHash
+    Press $cancelButton; Wait-Captions @('已取消草稿','24 小时排程时间轴')
+}
 Press '填入默认排程'; Wait-Captions @('默认排程已填入草稿，尚未保存')
 Assert-State $afterRefresh $initialHash
 if ($hasScheduleParity) {
@@ -194,12 +205,12 @@ if ($hasScheduleParity) { Wait-Captions @('相隔不到五小时') } # 02:00 and
 Assert-State $afterRefresh $initialHash
 
 $phase = 'decline save'
-Press '保存预览'; $null = Wait-UI { $ui.Answer(7) }
-$null = Wait-UI { $ui.Ready('保存预览') } # modal closed; preview still available
+Press $saveButton; $null = Wait-UI { $ui.Answer(7) }
+$null = Wait-UI { $ui.Ready($saveButton) } # modal closed; preview still available
 Assert-State $afterRefresh $initialHash
 
 $phase = 'confirm save and independent CLI readback'
-Press '保存预览'; $null = Wait-UI { $ui.Answer(6) }
+Press $saveButton; $null = Wait-UI { $ui.Answer(6) }
 Wait-Captions (@('已保存到本机', "本机修订 $savedRevision") + $pairs)
 $plan = Run-Cli @('plan', 'show')
 $active = @($plan.profiles | Where-Object { $_.id -ceq $plan.activeProfileID })
@@ -211,6 +222,13 @@ if ($hasScheduleParity) {
     $blocks = ($active[0].workBlocks | ForEach-Object { $_.start + '-' + $_.end }) -join ','
     Check ($blocks -ceq '07:00-11:00,13:00-18:00,18:00-23:00' -and ($active[0].continueAt -join ',') -ceq '20:00' -and
         $plan.openingEnabled -is [bool] -and -not $plan.openingEnabled -and $plan.continuationEnabled -is [bool] -and -not $plan.continuationEnabled) 'Wrong work range/marker or a draft granted sending permission.'
+    if ($hasOpeningModes) {
+        Check ($plan.opening.mode -ceq 'scheduled' -and $plan.opening.missed -ceq 'skip' -and -not $plan.opening.everyScheduled) 'Legacy edit unexpectedly broadened sending.'
+        Press '每次开窗'; Wait-Captions @('原标记（已保留）')
+        Press '自动延迟'; Press '预览草稿'; Wait-Captions @('自动延迟，符合条件时补开','05:00 → 10:00（可续跑）')
+        Assert-State $afterRefresh $savedHash
+        Press $cancelButton; Wait-Captions (@('已取消草稿') + $pairs)
+    }
     Press '重新载入'; Wait-Captions (@('当前为本机计划', '07:00-11:00', "本机修订 $savedRevision") + $pairs)
 }
 Close-Desktop; Assert-State $afterRefresh $savedHash
@@ -226,15 +244,15 @@ if ($hasNamedPlans) {
     Press '填入默认排程'; Wait-Captions @('默认排程已填入草稿')
     Press '预览草稿'; Wait-Captions @("已预览修订 $savedRevision 的草稿")
     Assert-State $afterRefresh $savedHash
-    Press '取消草稿'; Wait-Captions (@('已取消草稿', $name, '07:00-11:00') + $pairs)
-    Check (-not $ui.Ready('保存预览')) 'Cancelled draft still saveable.'
+    Press $cancelButton; Wait-Captions (@('已取消草稿', $name, '07:00-11:00') + $pairs)
+    Check (-not $ui.Ready($saveButton)) 'Cancelled draft still saveable.'
     Assert-State $afterRefresh $savedHash
     $phase = 'create independent plan only on confirmed save'
     Press '新建方案'; Wait-Captions @('新建草稿', '新方案')
     Press '填入默认排程'; Wait-Captions @('默认排程已填入草稿')
     Press '预览草稿'; Wait-Captions @("已预览修订 $savedRevision 的草稿")
     Assert-State $afterRefresh $savedHash
-    Press '保存预览'; $null = Wait-UI { $ui.Answer(6) }
+    Press $saveButton; $null = Wait-UI { $ui.Answer(6) }
     Wait-Captions @('已保存到本机', "本机修订 $($savedRevision + 1)")
     $created = Run-Cli @('plan','show')
     $old = @($created.profiles | Where-Object { $_.id -ceq $plan.activeProfileID })

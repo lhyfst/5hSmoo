@@ -32,7 +32,12 @@ internal static class ScheduleTimelineSelfTest
         Check(draft.Openings == "19:30,20:00,20:30" && draft.ContinueAt == "20:00" && changes == 1, "close spacing, open only, no implicit mark");
         chart.Pointer(20 * 60, 34, 20 * 60 + 30);
         Check(changes == 1 && draft.ContinueAt == "20:00" && chart.Status.Contains("重复"), "collision retains both original points and permission");
-        chart.Pointer(19 * 60 + 30, 34); chart.Button("TimelineContinue").PerformClick();
+        chart.Pointer(19 * 60 + 30, 34); chart.SetEveryOpening(true);
+        Check(chart.Status.Contains("开窗＋继续") && !chart.Button("TimelineOpenOnly").Enabled && !chart.Button("TimelineContinue").Enabled &&
+            changes == 1 && draft.ContinueAt == "20:00", "every opening is a non-mutating overlay");
+        chart.SetEveryOpening(false);
+        Check(chart.Status.Contains("仅开窗") && chart.Button("TimelineContinue").Enabled && draft.ContinueAt == "20:00", "marked-only restores original choices");
+        chart.Button("TimelineContinue").PerformClick();
         Check(draft.ContinueAt == "19:30,20:00", "explicit continuation choice");
         chart.Button("TimelineOpenOnly").PerformClick();
         Check(draft.ContinueAt == "20:00", "explicit open-only choice");

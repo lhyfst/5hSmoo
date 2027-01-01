@@ -53,6 +53,7 @@ struct CLIError: Error {
         self.exit = exit; self.code = code; self.message = message
     }
     var reply: Reply { Reply(["error": ["code": code, "message": message]], message, code: exit) }
+    static var confirmOpening: Self { Self(2, "opening.confirm", tr("请先预览，再用 --confirm --expect-revision N 确认开窗及续跑范围。", "Preview first, then confirm the opening and continuation scope with --confirm --expect-revision N.")) }
     static var unexpected: Self { Self(2, "usage.unexpected_argument", tr("参数不适用于此命令，请运行 smoo help。", "Unexpected argument for this command. Run smoo help.")) }
     static var duplicate: Self { Self(2, "usage.duplicate_option", tr("选项不能重复。", "An option was specified more than once.")) }
     static var missingValue: Self { Self(2, "usage.missing_value", tr("选项缺少值。", "An option is missing its value.")) }

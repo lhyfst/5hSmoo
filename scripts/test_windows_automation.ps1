@@ -187,6 +187,32 @@ foreach ($mode in $worlds.Keys) {
     }
     Check ([IO.Directory]::GetFileSystemEntries($c.CODEX_HOME).Count -eq 0) 'The fixture or app wrote Codex account data.'
 }
+if ([version]($v.version -split '[-+]')[0] -ge [version]'0.6.0') {
+    # A separate, empty installation. No real connectivity change or schedule is needed.
+    $c = New-World 'automatic'; $c.QWS_FAKE_MODE = 'race'
+    $c.QWS_RECHECK_EVENT = [guid]::NewGuid().ToString('D')
+    $signal = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, ('Local\5hSmoo-Recheck-' + $c.QWS_RECHECK_EVENT))
+    $autoWorker = $null
+    try {
+        $g = Invoke-Local $c @('automation','on','--automatic','--confirm','--expect-revision','0')
+        Check ($g.openingEnabled -and -not $g.continuationEnabled) 'Automatic opening changed the continuation grant.'
+        $autoWorker = Worker $c
+        $null = Wait-For {
+            $a = Ledger $c 'anchors.json'
+            if ($a -and $a.attempts.Count -gt 0) { return $a.attempts[0].status -ceq 'confirmed' }
+        } 95 'automatic opening without a profile'
+        $a = Ledger $c 'anchors.json'
+        Check ($a.attempts.Count -eq 1 -and $a.attempts[0].reasonCode -ceq 'automatic.open') 'Expected one automatic opening.'
+        $before = @(Traces $c | Where-Object op -ceq 'quota:1').Count
+        $null = $signal.Set()
+        $null = Wait-For { @(Traces $c | Where-Object op -ceq 'quota:1').Count -gt $before } 25 'network recovery quota recheck'
+        Check (@(Traces $c | Where-Object op -ceq 'exec').Count -eq 1) 'Recheck sent an extra request.'
+        Write-Host 'PASS automatic opening: no timetable, verified send and read-only reconnect.'
+    } finally {
+        $signal.Dispose()
+        if ($autoWorker) { Finish-Worker $autoWorker }
+    }
+}
 Write-Host 'PASS extracted Windows automation: pristine desktop and hosted worker lifecycle, real minute, >=25s quota confirmations and read-back, fixed exec, original-thread turn, unverified active-writer queue, refusal without fallback, competing workers, revoke and no catch-up.'
 } catch {
     # Output only synthetic operation names and machine reason codes, never request contents or state.

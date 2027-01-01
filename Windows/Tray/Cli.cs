@@ -108,16 +108,32 @@ internal sealed record Status(string Source, JsonElement ReadError, Reading? Rea
 internal sealed record WorkBlock(string Start, string End);
 internal sealed record Profile(string Id, string Name, string[] OpeningTimes, WorkBlock[] WorkBlocks, [property: JsonRequired] string[] ContinueAt);
 internal sealed record Window(string Start, string Refresh);
+internal sealed record Opening([property: JsonRequired] string Mode, [property: JsonRequired] bool Configured,
+    [property: JsonRequired] string Missed, [property: JsonRequired] bool Restricted,
+    [property: JsonRequired] string Start, [property: JsonRequired] string End,
+    [property: JsonRequired] bool EveryScheduled, [property: JsonRequired] bool AllowDelayedContinuation)
+{
+    internal static readonly Opening Legacy = new("scheduled", false, "skip", false, "22:00", "06:00", false, false);
+    internal bool Automatic => Mode == "automatic";
+    internal string Title => Automatic ? "自动开窗" : "定时开窗";
+    internal string Hours => Restricted ? $"{Start}-{End}" : "all";
+    internal string Summary => Automatic
+        ? "电脑醒着时，额度恢复后自动开窗。续跑时段：" + (Restricted ? Hours : "全天")
+        : "错过开窗时：" + (Missed == "delay" ? "自动延迟，符合条件时补开" : "跳过") +
+          "。续跑范围：" + (EveryScheduled ? "每次开窗" : "指定标记点") + (AllowDelayedContinuation ? "（含延迟开窗）" : "");
+}
 internal sealed record Permissions([property: JsonRequired] int Revision, [property: JsonRequired] bool OpeningEnabled,
-    [property: JsonRequired] bool ContinuationEnabled);
+    [property: JsonRequired] bool ContinuationEnabled, [property: JsonRequired] Opening Opening);
 internal sealed record PowerSetting([property: JsonRequired] int Revision, [property: JsonRequired] bool KeepAwakeOnAC,
     [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled);
 internal sealed record Plan([property: JsonRequired] int Revision, [property: JsonRequired] string? ActiveProfileID, Profile[] Profiles, Window[] Windows,
-    [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled, [property: JsonRequired] bool KeepAwakeOnAC);
+    [property: JsonRequired] bool OpeningEnabled, [property: JsonRequired] bool ContinuationEnabled, [property: JsonRequired] bool KeepAwakeOnAC,
+    [property: JsonRequired] Opening Opening, [property: JsonRequired] bool RecommendAutomatic);
 internal sealed record PlanNote(string Code, string Message);
-internal sealed record Change([property: JsonRequired] int Revision, [property: JsonRequired] bool Applied, Profile Profile, Window[] Windows, PlanNote[]? Notes = null);
+internal sealed record Change([property: JsonRequired] int Revision, [property: JsonRequired] bool Applied, Profile? Profile, Window[] Windows,
+    PlanNote[]? Notes = null, Opening? Opening = null, bool? ContinuationEnabled = null, bool? OpeningEnabled = null);
 
-internal sealed record PlanEdit(Draft Draft, string Name, bool Create);
+internal sealed record PlanEdit(Draft Draft, string Name, bool Create, string? ProfileID, Opening Opening, bool Continue, bool Enabled);
 internal sealed record Draft(string Blocks, string Openings, string ContinueAt)
 {
     public const string DefaultBlocks = "08:00-12:00,13:00-18:00,18:00-23:00";
@@ -171,28 +187,24 @@ internal sealed class Client(Func<string[], CancellationToken, Task<string>> run
 
     public Task<Plan> Show(CancellationToken stop) => ReadPlan(["plan", "show", "--json"], stop);
 
-    public async Task<Plan> UseProfile(string id, int expected, CancellationToken stop)
-    {
-        var plan = await ReadPlan(["profile", "use", id, "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
-        if (plan.Revision <= expected || plan.ActiveProfileID != id) throw new JsonException();
-        return plan;
-    }
-
     private async Task<Plan> ReadPlan(string[] args, CancellationToken stop)
     {
         var plan = await Read<Plan>(args, stop);
-        if (plan.Revision < 0 || plan.Profiles == null || plan.Windows == null ||
+        if (plan.Revision < 0 || plan.Profiles == null || plan.Windows == null || plan.Opening == null ||
+            plan.Opening.Mode is not ("automatic" or "scheduled") || plan.Opening.Missed is not ("delay" or "skip") ||
+            plan.RecommendAutomatic && (plan.Opening.Configured || plan.OpeningEnabled || plan.ContinuationEnabled || plan.ActiveProfileID != null) ||
             plan.Profiles.Any(p => string.IsNullOrWhiteSpace(p.Id) || p.Name == null) ||
             (plan.ActiveProfileID == null ? plan.Profiles.Length != 0 : !plan.Profiles.Any(p => p.Id == plan.ActiveProfileID)))
             throw new JsonException();
         return plan;
     }
 
-    public async Task<Permissions> Authorize(bool continuation, bool enabled, int expected, CancellationToken stop)
+    public async Task<Permissions> Authorize(bool continuation, bool enabled, int expected, CancellationToken stop, bool automatic = false)
     {
-        var p = await Read<Permissions>([continuation ? "continue" : "automation", enabled ? "on" : "off",
+        string[] consent = enabled ? (automatic ? ["--automatic", "--confirm"] : ["--confirm"]) : [];
+        var p = await Read<Permissions>([continuation ? "continue" : "automation", enabled ? "on" : "off", .. consent,
             "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
-        if (p.Revision <= expected || (continuation ? p.ContinuationEnabled : p.OpeningEnabled) != enabled) throw new JsonException();
+        if (p.Revision <= expected || p.Opening == null || (continuation ? p.ContinuationEnabled : p.OpeningEnabled) != enabled) throw new JsonException();
         return p;
     }
 
@@ -215,13 +227,25 @@ internal sealed class Client(Func<string[], CancellationToken, Task<string>> run
     public async Task<Change> Edit(bool apply, PlanEdit edit, int expected, CancellationToken stop)
     {
         var draft = edit.Draft;
-        var plan = await Read<Change>(["plan", apply ? "apply" : "preview", .. (edit.Create ? new[] { "--new" } : Array.Empty<string>()),
-            "--name", edit.Name, "--blocks", draft.Blocks, "--open", draft.Openings, "--continue-at", draft.ContinueAt,
+        var o = edit.Opening;
+        string[] target = edit.Create ? ["--new"] : edit.ProfileID is string id ? ["--profile", id] : [];
+        string[] options = o.Automatic ? ["--hours", o.Hours] : [.. target, "--name", edit.Name,
+            "--blocks", draft.Blocks, "--open", draft.Openings, "--continue-at", draft.ContinueAt,
+            "--missed", o.Missed, "--resume", o.EveryScheduled ? "every" : "marked"];
+        var plan = await Read<Change>(["plan", apply ? "apply" : "preview", .. options,
+            "--mode", o.Mode, "--continuation", edit.Continue ? "on" : "off", .. (apply ? new[] { "--confirm" } : Array.Empty<string>()),
             "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
         static bool Matches(IEnumerable<string> values, string csv) => values.Order(StringComparer.Ordinal)
             .SequenceEqual(Draft.Items(Draft.Lines(csv)).Order(StringComparer.Ordinal));
-        if (plan.Applied != apply || (apply ? plan.Revision <= expected : plan.Revision != expected) ||
-            plan.Profile?.OpeningTimes == null || plan.Profile.ContinueAt == null || plan.Windows == null ||
+        if (plan.Applied != apply || (apply ? plan.Revision != expected + 1 : plan.Revision != expected) ||
+            plan.Opening != o || plan.ContinuationEnabled != edit.Continue || plan.OpeningEnabled != edit.Enabled || plan.Windows == null)
+            throw new JsonException();
+        if (o.Automatic) {
+            if (plan.Profile != null || plan.Windows.Length != 0) throw new JsonException();
+            return plan;
+        }
+        if (plan.Profile?.OpeningTimes == null || plan.Profile.ContinueAt == null ||
+            edit.ProfileID != null && plan.Profile.Id != edit.ProfileID ||
             string.IsNullOrWhiteSpace(plan.Profile.Id) || plan.Profile.Name != edit.Name || plan.Profile.WorkBlocks == null ||
             !Matches(plan.Profile.WorkBlocks.Select(b => b.Start + "-" + b.End), draft.Blocks) ||
             !Matches(plan.Profile.OpeningTimes, draft.Openings) || !Matches(plan.Profile.ContinueAt, draft.ContinueAt) ||

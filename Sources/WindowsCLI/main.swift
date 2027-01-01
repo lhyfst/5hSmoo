@@ -9,7 +9,7 @@ private func run(_ raw: [String]) throws -> Reply {
     let jsonCount = args.filter { $0 == "--json" }.count
     guard jsonCount <= 1 else { throw CLIError.duplicate }
     if let i = args.firstIndex(of: "--json") {
-        if i > 0, ["--name", "--blocks", "--open", "--continue-at", "--expect-revision"].contains(args[i - 1]) {
+        if i > 0, ["--name", "--blocks", "--open", "--continue-at", "--expect-revision", "--profile", "--mode", "--hours", "--continuation", "--missed", "--resume"].contains(args[i - 1]) {
             throw CLIError.missingValue
         }
         args.remove(at: i)
@@ -30,19 +30,24 @@ private func run(_ raw: [String]) throws -> Reply {
         smoo plan show
         smoo plan preview|apply [--blocks HH:mm-HH:mm,...|none] [--open HH:mm,...|none]
                                 [--continue-at HH:mm,...|none] [--new] [--name NAME] [--expect-revision N]
+        smoo plan preview|apply --mode automatic [--hours all|22:00-06:00] --continuation on|off
+                                --expect-revision N [--confirm]
+        smoo plan preview|apply --mode scheduled --missed delay|skip --resume marked|every
+                                --continuation on|off --expect-revision N [--confirm] [--profile ID] [--open ...]
         smoo plan recommend [--blocks HH:mm-HH:mm,...]
         smoo profile list
         smoo profile use <ID|NAME> [--expect-revision N]
-        smoo automation show|on|off [--expect-revision N]
-        smoo continue show|on|off [--expect-revision N]
+        smoo automation show|on|off [--expect-revision N] [--confirm] [--automatic]
+        smoo continue show|on|off [--expect-revision N] [--confirm]
         smoo settings keep-awake show|on|off [--expect-revision N]
         smoo scheduler run
 
         \(tr("所有命令可加 --json；QWS_LANG=en 可切换英文。status 绝不发送消息；离线模式不读取 Codex，也不显示缓存。", "Add --json to any command. Set QWS_LANG=zh for Chinese. Status never sends a message; offline mode skips Codex and never shows cached quota."))
         \(tr("--open 指每天的开窗时刻，不是刷新时刻。--continue-at 只能标记其中的时刻。none 表示清空；省略标记时，保留仍在计划内的标记。", "--open sets daily opening times, not reset times. --continue-at marks a subset of those openings. Use none to clear a list; omitted marks are kept for openings still in the plan."))
-        \(tr("preview 和 recommend 不写入；apply 只保存计划，不更改授权。", "Preview and recommend write nothing. Apply saves the plan without changing permissions."))
+        \(tr("preview 和 recommend 不写入。不带 --mode 的 apply 只保存计划。指定 --mode 时 apply 还将更新续跑授权，必须加 --confirm --expect-revision N，总开关不变。", "Preview and recommend write nothing. Apply without --mode saves the plan only. With --mode, apply also sets continuation consent and requires --confirm --expect-revision N. The master switch is unchanged."))
+        \(tr("自动开窗无需计划；--hours 只限制续跑，可跨午夜。定时开窗可同时编辑方案；delay 允许补开，若开启续跑则包括符合范围的延迟开窗。every 不改动原标记。", "Automatic mode needs no plan. --hours only restricts continuation and can cross midnight. Scheduled mode accepts plan edits. Delay includes eligible delayed openings in continuation when enabled. Every preserves individual marks."))
         \(tr("--new --name NAME 从空白新建独立方案，apply 时才切换；否则编辑当前方案。", "Use --new --name NAME to start a separate blank plan and switch only on apply. Otherwise edit the active plan."))
-        \(tr("automation on 允许本机在计划时刻用当前登录的合资格个人 Plus 账号开窗；continue on 另行允许在标记的开窗时刻查找并续跑因五小时额度中断的对话。单独开启续跑不会发送。", "Automation on allows planned requests on this installation using the currently signed-in eligible personal Plus account. Continue on additionally allows finding and resuming conversations interrupted by the five-hour limit at marked openings. Continuation alone does not send."))
+        \(tr("automation on 允许本机按已保存方式用当前登录的合资格个人 Plus 账号开窗；首次无方案可加 --automatic。continue on 另行允许按上述范围向因五小时额度中断的原对话发送「继续」。自动、延迟或每次开窗授权需加 --confirm --expect-revision N。单独开启续跑不会发送。", "Automation on allows requests under the saved mode for the currently signed-in eligible personal Plus account. Add --automatic for a new installation without a plan. Continue on separately allows resuming conversations interrupted by the five-hour limit within the selected scope. Automatic, delayed or every-opening grants require --confirm --expect-revision N. Continuation alone does not send."))
         \(tr("保持托盘运行即可调度。scheduler run 是托盘的子进程命令，需要父进程保持标准输入管道打开。", "Keep the tray running for scheduled actions. Scheduler run is the tray worker and requires its parent to keep a stdin pipe open."))
         \(tr("示例（含空格的值用双引号）：", "Examples (quote values containing spaces):"))
           smoo plan preview --blocks "08:00-12:00, 13:00-18:00" --open "05:00, 10:00" --continue-at 10:00

@@ -31,7 +31,7 @@ private func show(_ config: AppConfig, store: ConfigStore, templates: Bool = fal
     let lines = profiles.map { p in
         (p.id == active?.id ? "* " : "") + describe(p) + (p.id == templateID ? tr("（未选择的内置模板）", " (built-in template, not selected)") : "")
     }
-    let text = lines.isEmpty ? tr("尚无计划。可手动预览，或使用 smoo profile use standard-day 选择模板。", "No plan yet. Preview your own times or select the template with smoo profile use standard-day.") : lines.joined(separator: "\n\n")
+    let text = lines.isEmpty ? tr("尚无定时方案。推荐自动开窗，无需填写计划。", "No scheduled plan. Automatic mode needs no plan.") : lines.joined(separator: "\n\n")
     let grants = grantSummary(config, store: store)
     var fields = grants.fields
     fields["profiles"] = entries
@@ -77,6 +77,56 @@ private func parseTimes(_ raw: String, option: String) throws -> [LocalTime] {
     return parsed.times
 }
 
+// A mode change is a single revision-checked transaction with an explicit continuation scope.
+// Legacy plan-only commands never opt a Windows installation into delayed openings.
+private struct OpeningEdit {
+    static let keys: Set<String> = ["--mode", "--hours", "--missed", "--resume", "--continuation"]
+    var settings: OpeningSettings
+    let continuation: Bool
+
+    init?(_ opts: Options, config: AppConfig, apply: Bool, editsProfile: Bool) throws {
+        let current = config.opening
+        guard let mode = opts["--mode"] else {
+            guard !Self.keys.contains(where: { opts[$0] != nil }), opts["--confirm"] == nil, opts["--profile"] == nil else { throw CLIError.unexpected }
+            return nil
+        }
+        guard let value = opts["--continuation"], ["off", "on"].contains(value) else { throw CLIError.unexpected }
+        if apply && (opts["--confirm"] == nil || opts["--expect-revision"] == nil) { throw CLIError.confirmOpening }
+        continuation = value == "on"
+        settings = current
+        switch mode {
+        case "automatic":
+            guard !editsProfile, opts["--missed"] == nil, opts["--resume"] == nil else { throw CLIError.unexpected }
+            settings.mode = .automatic
+            if !current.configured && !recommendsAutomatic(config) { settings.missed = .skip }
+            let hours = opts["--hours"] ?? "all"
+            settings.restricted = hours != "all"
+            if settings.restricted {
+                let range = hours.components(separatedBy: "-")
+                guard range.count == 2, let start = LocalTime(parsing: range[0]), let end = LocalTime(parsing: range[1]),
+                      start.description == range[0], end.description == range[1], start != end, start.hour < 24, end.hour < 24 else {
+                    throw CLIError(2, "opening.invalid_hours", tr("续跑时段请用 all 或 22:00-06:00，起止不能相同。", "Use --hours all or 22:00-06:00 with distinct endpoints."))
+                }
+                settings.start = start; settings.end = end
+            }
+        case "scheduled":
+            guard opts["--hours"] == nil, let missed = opts["--missed"].flatMap(MissedOpening.init(rawValue:)),
+                  let scope = opts["--resume"], ["marked", "every"].contains(scope) else { throw CLIError.unexpected }
+            settings.mode = .scheduled; settings.missed = missed; settings.everyScheduled = scope == "every"
+        default: throw CLIError.unexpected
+        }
+        settings.allowDelayedContinuation = continuation && settings.mode == .scheduled && settings.missed == .delay
+    }
+
+    func commit(to config: inout AppConfig, installation: String?) {
+        // A grant imported from another machine cannot backdate consent on this one.
+        if config.automation.windowsContinuationInstallation != installation { config.automation.autoContinueSince = nil }
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.up))
+        config.applyOpening(settings, continuation: continuation, at: now)
+        config.automation.windowsContinuationInstallation = installation
+    }
+}
+
 func plan(_ args: [String]) throws -> Reply {
     let rest = args.dropFirst()
     switch args.first {
@@ -86,13 +136,15 @@ func plan(_ args: [String]) throws -> Reply {
         return try show(store.load(), store: store)
     case "recommend", "preview", "apply":
         let recommend = args.first == "recommend", apply = args.first == "apply"
-        let opts = try Options(rest, allowing: recommend ? ["--blocks"] : ["--blocks", "--open", "--continue-at", "--name", "--expect-revision"],
-                               flags: recommend ? [] : ["--new"])
-        let create = opts["--new"] != nil
+        let profileKeys: Set<String> = ["--blocks", "--open", "--continue-at", "--name", "--profile"]
+        let opts = try Options(rest, allowing: recommend ? ["--blocks"] : profileKeys.union(OpeningEdit.keys).union(["--expect-revision"]),
+                               flags: recommend ? [] : (apply ? ["--new", "--confirm"] : ["--new"]))
+        let create = opts["--new"] != nil, editsProfile = profileKeys.contains { opts[$0] != nil }
+        if create && opts["--profile"] != nil { throw CLIError.unexpected }
         if create && opts["--name"] == nil {
             throw CLIError(2, "plan.invalid_name", tr("新建方案请指定 --name。", "Use --name with --new."))
         }
-        guard recommend || opts["--blocks"] != nil || opts["--open"] != nil || opts["--continue-at"] != nil || opts["--name"] != nil else {
+        guard recommend || editsProfile || opts["--mode"] != nil else {
             throw CLIError(2, "plan.no_changes", tr("请至少指定一个修改。", "Specify at least one change."))
         }
         let expected = try opts.expectedRevision()
@@ -101,7 +153,14 @@ func plan(_ args: [String]) throws -> Reply {
         let marks = try opts["--continue-at"].map { try parseTimes($0, option: "--continue-at") }
         let store = try makeStore(), config = try store.load()
         try checkRevision(expected, config)
+        let mode = try OpeningEdit(opts, config: config, apply: apply, editsProfile: editsProfile)
         var p = config.activeProfile ?? RefreshProfile(id: "manual", name: tr("我的方案", "My plan"))
+        if let id = opts["--profile"] {
+            guard let selected = config.effectiveProfiles.first(where: { $0.id == id }) else {
+                throw CLIError(2, "profile.not_found", tr("找不到该方案。", "Plan not found."))
+            }
+            p = selected
+        }
         if create {
             // Allocate the same unused ID for preview and apply at this revision. Never inherit marks.
             let ids = Set(config.effectiveProfiles.map(\.id))
@@ -128,7 +187,7 @@ func plan(_ args: [String]) throws -> Reply {
         }
         // Match store validation in the preview, without creating the directory, lock or file.
         var preview = config
-        preview.upsertProfile(p, activate: true)
+        if editsProfile || recommend { preview.upsertProfile(p, activate: true) }
         let issues = preview.profileIssues + preview.plan.validate()
         guard issues.isEmpty else { throw StoreError.invalidPlan(issues) }
         if recommend {
@@ -138,16 +197,34 @@ func plan(_ args: [String]) throws -> Reply {
             p = p.with(refreshTimes: r.refreshTimes)
             return result(p, revision: config.revision, applied: false, title: tr("按工作时段推荐（模型估算，未保存）", "Work-hours recommendation (model estimate, not saved)"))
         }
-        if !apply {
-            var reply = result(p, revision: config.revision, applied: false, title: tr("预览，未保存", "Preview, not saved"))
-            let notes = p.notes(autoContinueOn: store.windowsGrants(for: config).continuation)
+        if apply {
+            // installSalt takes a separate lock. Never call it during a preview or while holding the config lock.
+            let installation = mode?.continuation == true ? try store.installSalt() : nil
+            preview = try store.update(expectRevision: expected ?? config.revision, by: "windows-cli") { current in
+                if editsProfile { current.upsertProfile(p, activate: true) }
+                mode?.commit(to: &current, installation: installation)
+            }
+        } else {
+            mode?.commit(to: &preview, installation: nil)
+        }
+        let title = !apply ? tr("预览，未保存", "Preview, not saved") : mode == nil
+            ? tr("已保存本地计划，未更改授权", "Saved local plan; permissions unchanged") : tr("已保存开窗设置", "Opening settings saved")
+        var reply = editsProfile ? result(p, revision: preview.revision, applied: apply, title: title)
+            : Reply(["revision": preview.revision, "applied": apply, "profile": NSNull(), "windows": []], "\(title) (\(preview.revision))")
+        let grants = store.windowsGrants(for: preview)
+        let continuation = apply ? grants.continuation : mode?.continuation ?? grants.continuation
+        if mode != nil {
+            reply.fields["opening"] = openingFields(preview.opening)
+            reply.fields["continuationEnabled"] = continuation
+            reply.fields["openingEnabled"] = grants.opening
+            reply.text += "\n" + openingDescription(preview.opening) + "\n" + tr("续跑：", "Continuation: ") + (continuation ? tr("开启", "on") : tr("关闭", "off"))
+        }
+        if !apply && editsProfile {
+            let notes = p.notes(autoContinueOn: continuation)
             reply.fields["notes"] = notes.map { ["code": $0.code, "message": $0.message] }
             for note in notes { reply.text += "\n" + note.message }
-            return reply
         }
-        // Always pin the snapshot used above, even if the caller omitted --expect-revision.
-        let saved = try store.update(expectRevision: expected ?? config.revision, by: "windows-cli") { $0.upsertProfile(p, activate: true) }
-        return result(p, revision: saved.revision, applied: true, title: tr("已保存本地计划，未更改授权", "Saved local plan; permissions unchanged"))
+        return reply
     default: throw CLIError.unexpected
     }
 }

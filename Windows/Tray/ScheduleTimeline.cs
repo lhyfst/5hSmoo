@@ -20,7 +20,15 @@ internal class ScheduleTimeline : Control
     private int[] points = [];
     private HashSet<int> marks = [];
     private Period[] work = [], windows = [];
-    private bool workLane, dragging;
+    private bool workLane, dragging, everyOpening;
+
+    // Every-opening scope is a display overlay, never a mutation of the stored marks.
+    public void SetEveryOpening(bool value)
+    {
+        if (everyOpening == value) return;
+        everyOpening = value; hint = null; UpdateEditor();
+    }
+    private bool Marked(int t) => everyOpening || marks.Contains(t);
     private int cursorMinute, anchorX;
     private int? selectedPoint;
     private Period? selectedWork;
@@ -93,8 +101,8 @@ internal class ScheduleTimeline : Control
         open.Visible = mark.Visible = point; remove.Visible = point || selectedWork.HasValue;
         keys.Visible = !point && !selectedWork.HasValue;
         remove.Text = remove.AccessibleName = workLane ? "删除工作时段" : "删除开窗";
-        bool marked = selectedPoint is int t && marks.Contains(t);
-        open.Enabled = point && marked; mark.Enabled = point && !marked;
+        bool marked = selectedPoint is int t && Marked(t);
+        open.Enabled = point && !everyOpening && marked; mark.Enabled = point && !everyOpening && !marked;
         string info;
         if (selectedPoint is int p) {
             info = $"{Clock(p)} · {(marked ? "开窗＋继续" : "仅开窗")}";
@@ -139,7 +147,7 @@ internal class ScheduleTimeline : Control
         // A moved / removed point loses its own mark. No destination (including a close neighbour) inherits it.
         if (!Commit(points.Where(p => p != original).Append(destination), marks.Where(p => p != original))) return;
         Select(destination, null, false, destination);
-        if (lostMark) { hint = "已取消原时刻的继续标记；新时刻仅开窗。"; UpdateEditor(); }
+        if (lostMark) { hint = everyOpening ? "已取消原时刻的标记，仍按每次开窗续跑。" : "已取消原时刻的继续标记；新时刻仅开窗。"; UpdateEditor(); }
     }
 
     private void PlaceWork(Period? original, Period b)
@@ -299,13 +307,13 @@ internal class ScheduleTimeline : Control
             if (X(b.End) - X(b.Start) >= S(94)) TextIn(BlockText(b), new(X(b.Start), S(75), X(b.End) - X(b.Start), S(22)), Ink);
         }
         foreach (var (t, rect) in Badges()) {
-            bool marked = marks.Contains(t); var color = marked ? Purple : Orange;
+            bool marked = Marked(t); var color = marked ? Purple : Orange;
             Line(color, rect.Left + rect.Width / 2, rect.Bottom - 1, X(t), S(34)); Fill(color, rect);
             TextIn(Clock(t) + (marked ? "+" : ""), rect, Color.White);
             if (selectedPoint == t) { using var pen = new Pen(Ink, S(2)); g.DrawRectangle(pen, rect); }
         }
         foreach (int t in points) {
-            var color = marks.Contains(t) ? Purple : Orange; Fill(color, new(X(t) - S(2), S(30), S(5), S(9)));
+            var color = Marked(t) ? Purple : Orange; Fill(color, new(X(t) - S(2), S(30), S(5), S(9)));
         }
         if (dragging && gesture == Gesture.MovePoint && selectedPoint is int p) {
             int t = Wrap(p + Shift(pointerX)), x = X(t); Line(Orange, x, 0, x, S(44));

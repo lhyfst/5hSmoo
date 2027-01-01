@@ -116,6 +116,8 @@ try {
     $hasAutomation = $helpText.Contains('--continue-at')
     $hasScheduleParity = $helpText.Contains('settings keep-awake')
     $hasNamedPlans = $helpText.Contains('--new')
+    $hasOpeningModes = $helpText.Contains('--mode automatic') -and $helpText.Contains('--mode scheduled')
+    Check (([version]($v.version -split '[-+]')[0] -lt [version]'0.6.0') -or $hasOpeningModes) 'New package missing opening modes in help.'
     Check (([version]($v.version -split '[-+]')[0] -lt [version]'0.5.7') -or $hasNamedPlans) 'New package missing --new in help.'
     Check (([version]($v.version -split '[-+]')[0] -lt [version]'0.5.3') -or $hasScheduleParity) 'New package missing settings keep-awake in help; refusing to run only legacy checks.'
     Check (-not $Automation -or $hasAutomation) 'The requested automation acceptance needs an automation-enabled package.'
@@ -302,6 +304,46 @@ public static class SmooLoginSmoke {
     }
     Check ((Calls) -ceq $before) 'Local plans contacted provider.'
     Write-Host 'PASS plans: recommendation, preview, confirmed save, stale and concurrent revision checks.'
+
+    if ($hasOpeningModes) {
+        $modeTrace = Calls
+        $oldHome = $envMap.QWS_HOME
+        try {
+            $envMap.QWS_HOME = Join-Path $root 'opening modes'
+            $fresh = Run-Cli @('plan','show')
+            Check ($fresh.recommendAutomatic -and -not $fresh.openingEnabled -and -not $fresh.continuationEnabled) 'First launch must recommend without granting.'
+            $auto = @('--mode','automatic','--hours','22:00-06:00','--continuation','on','--expect-revision','0')
+            $preview = Run-Cli (@('plan','preview') + $auto)
+            Check (-not $preview.applied -and $null -eq $preview.profile -and $preview.opening.restricted -and $preview.continuationEnabled) 'Automatic preview requires a profile or dropped the continuation range.'
+            $bad = Run-Cli @('plan','preview','--mode','automatic','--hours','06:00-06:00','--continuation','on') 2
+            $denied = Run-Cli (@('plan','apply') + $auto) 2
+            Check ($bad.error.code -ceq 'opening.invalid_hours' -and $denied.error.code -ceq 'opening.confirm' -and -not [IO.Directory]::Exists($envMap.QWS_HOME)) 'Preview or unconfirmed scope wrote state.'
+            $savedMode = Run-Cli (@('plan','apply') + $auto + '--confirm')
+            $state = Run-Cli @('plan','show')
+            Check ($savedMode.applied -and $state.profiles.Count -eq 0 -and $state.opening.mode -ceq 'automatic' -and $state.opening.start -ceq '22:00' -and
+                $state.opening.end -ceq '06:00' -and $state.continuationEnabled -and -not $state.openingEnabled) 'Cross-midnight continuation did not save independently.'
+            $denied = Run-Cli @('automation','on') 2
+            $granted = Run-Cli @('automation','on','--confirm','--expect-revision','1')
+            Check ($denied.error.code -ceq 'opening.confirm' -and $granted.openingEnabled -and $granted.continuationEnabled) 'Automatic master consent was not explicit.'
+            $scheduled = @('--mode','scheduled','--missed','delay','--resume','every','--continuation','on','--expect-revision','2','--open','05:00,20:00','--continue-at','20:00')
+            $preview = Run-Cli (@('plan','preview') + $scheduled)
+            $denied = Run-Cli (@('plan','apply') + $scheduled) 2
+            $savedMode = Run-Cli (@('plan','apply') + $scheduled + '--confirm')
+            $stale = Run-Cli (@('plan','apply') + $scheduled + '--confirm') 3
+            Check ($preview.opening.everyScheduled -and $denied.error.code -ceq 'opening.confirm' -and $savedMode.opening.allowDelayedContinuation -and
+                ($savedMode.profile.continueAt -join ',') -ceq '20:00' -and $stale.error.code -ceq 'config.revision_conflict') 'Delayed/every-opening consent, revision, or marks changed.'
+            $source = Join-Path $envMap.QWS_HOME 'config.json'
+            $envMap.QWS_HOME = [IO.Directory]::CreateDirectory((Join-Path $root 'imported modes')).FullName
+            [IO.File]::Copy($source, (Join-Path $envMap.QWS_HOME 'config.json'))
+            $imported = Run-Cli @('plan','show')
+            $granted = Run-Cli @('automation','on','--confirm','--expect-revision','3')
+            Check (-not $imported.openingEnabled -and -not $imported.continuationEnabled -and $granted.openingEnabled -and -not $granted.continuationEnabled) 'Imported grants became active.'
+            $envMap.QWS_HOME = Join-Path $root 'new user'
+            $first = Run-Cli @('automation','on','--automatic','--confirm','--expect-revision','0')
+            Check ($first.openingEnabled -and $first.opening.mode -ceq 'automatic' -and -not $first.continuationEnabled -and (Calls) -ceq $modeTrace) 'Explicit first use changed other grants or contacted provider.'
+        } finally { $envMap.QWS_HOME = $oldHome }
+        Write-Host 'PASS Windows opening modes: no profile, overnight scope, explicit grants, mark preservation, revision guard and no grant import.'
+    }
 
     $self = Receive-Run (Start-Isolated $gui @('--self-test')) 45
     Check ($self.Code -eq 0 -and $self.Text.Contains('PASS 5hSmoo tray')) "Native WinForms self-test failed (exit $($self.Code)). $($self.ErrorText)"
