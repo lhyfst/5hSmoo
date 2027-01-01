@@ -54,7 +54,9 @@ Open **Settings → Plan** from the 5hSmoo menu bar icon (macOS) or tray menu (W
 
 1. **Mark your work hours.** Drag across the **Work** row to mark when you use Codex most.
 2. **Choose when you want fresh quota.** Pick a reset time inside each work period.
-3. **Count back five hours.** Click that earlier time in the **Openings** row. Drag an existing opening to move it. On Windows, preview the plan and confirm to save; on macOS, timeline edits are saved as you go.
+3. **Count back five hours.** Click that earlier time in the **Openings** row. Drag an existing opening to move it.
+
+Give a new plan a unique name. **Save plan** on macOS or preview and confirm on Windows to switch to it. Cancel to keep the current plan. On macOS, timeline edits to an existing plan still save automatically.
 
 To run the plan, turn on **Enable** in the menu bar or tray menu and leave 5hSmoo running. Your computer needs to be awake and online at opening time; the screen can be off. For overnight use, **Overview → Settings** has an optional **Prevent idle sleep on AC power** switch.
 

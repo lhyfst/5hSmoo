@@ -176,7 +176,9 @@ final class AppModel: ObservableObject {
 
     // MARK: - Settings that apply immediately
 
-    var needsOnboarding: Bool { snapshot?.config.needsOnboarding ?? false }
+    @Published private(set) var newPlanDraft: RefreshProfile?
+    @Published private var dismissedSetup = false
+    var needsOnboarding: Bool { !dismissedSetup && snapshot?.config.needsOnboarding == true }
 
     @Published private(set) var loginItemEnabled = LoginItem.isEnabled
 
@@ -256,20 +258,67 @@ final class AppModel: ObservableObject {
         return FileManager.default.isExecutableFile(atPath: p) ? p : nil
     }
 
-    /// First-run setup: one profile, then everything runs by itself.
-    /// `enableAutomation == false` is "仅查看": the plan is saved, nothing is ever sent until switched on.
-    func completeOnboarding(profile: RefreshProfile, enableAutomation: Bool, launchAtLogin: Bool, notifications: Bool) {
-        guard apply({
-            $0.upsertProfile(profile, activate: true)
-            if $0.strategy == nil { $0.strategy = StrategySelection(id: "targets") }
-            $0.automation.backgroundRequests = enableAutomation
-            $0.automation.notifications = notifications
-            if enableAutomation { $0.automation.ruleVersion = AutomationConsent.currentRuleVersion }
-            $0.onboardedAt = Date()
-        }) else { return }
-        if notifications { Notifier.requestAuthorization() }
-        setLaunchAtLogin(launchAtLogin)
-        refresh()
+    /// Only the first-run screen can request setup preferences. Later drafts are schedule-only.
+    struct SetupOptions {
+        let enableAutomation: Bool
+        let launchAtLogin: Bool
+        let notifications: Bool
+    }
+
+    func cancelPlanCreation() {
+        newPlanDraft = nil
+        guard needsOnboarding else { return }
+        dismissedSetup = true
+        // Leave a way back to the tabs even if the settings file is temporarily unwritable.
+        apply(expectRevision: snapshot?.config.revision) { config in
+            if config.needsOnboarding { config.onboardedAt = Date() }
+        }
+    }
+
+    func nameIssue(_ name: String, excluding id: String? = nil) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return tr("请填写方案名称。", "Enter a plan name.") }
+        if trimmed.rangeOfCharacter(from: .controlCharacters) != nil {
+            return tr("名称不能含控制字符。", "Remove control characters from the name.")
+        }
+        if profiles.contains(where: { $0.id != id && $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed }) {
+            return tr("已有同名方案，请换个名称。", "That plan name is already in use. Choose another.")
+        }
+        return nil
+    }
+
+    /// Return a local, actionable error without dismissing the editor or polluting the menu bar.
+    func saveNewProfile(_ profile: RefreshProfile, setup: SetupOptions? = nil) -> String? {
+        guard let config = snapshot?.config, (setup != nil ? needsOnboarding : newPlanDraft?.id == profile.id),
+              !profiles.contains(where: { $0.id == profile.id }) else {
+            return tr("方案已变化，请返回计划页重试。", "Plans changed. Return to Plan and try again.")
+        }
+        if let issue = nameIssue(profile.name) { return issue }
+        var p = profile
+        p.name = p.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let saved: AppConfig
+        do {
+            saved = try store.update(expectRevision: config.revision, by: "app") { current in
+                current.upsertProfile(p, activate: true)
+                guard let setup else { return }
+                if current.strategy == nil { current.strategy = StrategySelection(id: "targets") }
+                current.automation.backgroundRequests = setup.enableAutomation
+                current.automation.notifications = setup.notifications
+                if setup.enableAutomation { current.automation.ruleVersion = AutomationConsent.currentRuleVersion }
+                current.onboardedAt = Date()
+            }
+        } catch StoreError.revisionConflict {
+            reloadCached()
+            return nameIssue(p.name) ?? tr("设置刚刚有变动，请核对后再保存。", "Settings changed. Review the draft and save again.")
+        } catch { return tr("保存失败：", "Could not save: ") + String(describing: error) }
+        guard reloadAfterSaving(saved) else { return lastError ?? tr("无法确认保存结果。", "Could not verify the save.") }
+        newPlanDraft = nil
+        if let setup {
+            if setup.notifications { Notifier.requestAuthorization() }
+            if LoginItem.isAvailable { setLaunchAtLogin(setup.launchAtLogin) }
+            if schedulerRunning { refresh(dispatch: setup.enableAutomation) }
+        }
+        return nil
     }
 
     /// Older configs planned per weekday; profiles apply every day (user decision 2026-12-25).
@@ -338,18 +387,24 @@ final class AppModel: ObservableObject {
     }
 
     func newProfile(copying base: RefreshProfile?) {
-        let names = Set(profiles.map(\.name))
-        let name = (2...99).map { tr("方案 \($0)", "Plan \($0)") }.first { !names.contains($0) } ?? tr("新方案", "New plan")
-        let p = RefreshProfile(name: name, workBlocks: base?.workBlocks ?? [], refreshTimes: base?.refreshTimes ?? [],
-                               continueAt: base?.continueAt ?? [])
-        apply { $0.upsertProfile(p, activate: true) }
+        guard newPlanDraft == nil, !needsOnboarding else { return }
+        let names = Set(profiles.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) })
+        var number = 1
+        var name = tr("我的方案", "My plan")
+        while names.contains(name) {
+            number += 1
+            name = tr("方案 \(number)", "Plan \(number)")
+        }
+        newPlanDraft = RefreshProfile(name: name, workBlocks: base?.workBlocks ?? [], refreshTimes: base?.refreshTimes ?? [],
+                                      continueAt: base?.continueAt ?? [])
     }
 
-    func renameProfile(id: String, to name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+    @discardableResult
+    func renameProfile(id: String, to name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let issue = nameIssue(trimmed, excluding: id) { lastError = issue; return false }
         // Never upsert a snapshot: another writer may have removed the plan or revoked its marks.
-        apply { config in
+        return apply { config in
             guard let i = config.profiles.firstIndex(where: { $0.id == id }) else { throw MissingProfile() }
             config.profiles[i].name = trimmed
         }
@@ -506,6 +561,12 @@ final class AppModel: ObservableObject {
                 self.syncIdleSleep()
                 switch result {
                 case .success(let s):
+                    // A read started before Save or Cancel must not put the old setup screen back.
+                    if let current = self.snapshot, current.config.revision > s.config.revision {
+                        self.reloadCached()
+                        if dispatch { self.pendingScheduledRefresh = true }
+                        break
+                    }
                     self.snapshot = s
                     self.lastError = s.readError
                     if dispatch { self.persistPlannedAnchor(s.action.plannedAnchor) }

@@ -86,7 +86,12 @@ func plan(_ args: [String]) throws -> Reply {
         return try show(store.load(), store: store)
     case "recommend", "preview", "apply":
         let recommend = args.first == "recommend", apply = args.first == "apply"
-        let opts = try Options(rest, allowing: recommend ? ["--blocks"] : ["--blocks", "--open", "--continue-at", "--name", "--expect-revision"])
+        let opts = try Options(rest, allowing: recommend ? ["--blocks"] : ["--blocks", "--open", "--continue-at", "--name", "--expect-revision"],
+                               flags: recommend ? [] : ["--new"])
+        let create = opts["--new"] != nil
+        if create && opts["--name"] == nil {
+            throw CLIError(2, "plan.invalid_name", tr("新建方案请指定 --name。", "Use --name with --new."))
+        }
         guard recommend || opts["--blocks"] != nil || opts["--open"] != nil || opts["--continue-at"] != nil || opts["--name"] != nil else {
             throw CLIError(2, "plan.no_changes", tr("请至少指定一个修改。", "Specify at least one change."))
         }
@@ -97,10 +102,20 @@ func plan(_ args: [String]) throws -> Reply {
         let store = try makeStore(), config = try store.load()
         try checkRevision(expected, config)
         var p = config.activeProfile ?? RefreshProfile(id: "manual", name: tr("我的方案", "My plan"))
+        if create {
+            // Allocate the same unused ID for preview and apply at this revision. Never inherit marks.
+            let ids = Set(config.effectiveProfiles.map(\.id))
+            var suffix = 1
+            while ids.contains("manual-\(suffix)") { suffix += 1 }
+            p = RefreshProfile(id: "manual-\(suffix)", name: "")
+        }
         if let name = opts["--name"] {
             p.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !p.name.isEmpty, p.name.rangeOfCharacter(from: .controlCharacters) == nil else {
                 throw CLIError(2, "plan.invalid_name", tr("方案名称不能为空或含控制字符。", "Plan name cannot be empty or contain control characters."))
+            }
+            guard !config.effectiveProfiles.contains(where: { $0.id != p.id && $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == p.name }) else {
+                throw CLIError(2, "plan.duplicate_name", tr("方案名称已存在，请换个名称。", "That plan name is already in use."))
             }
         }
         if let blocks { p = p.with(workBlocks: blocks) }

@@ -78,11 +78,12 @@ func makeStore() throws -> ConfigStore {
 
 struct Options {
     private var values: [String: String] = [:]
-    init(_ args: ArraySlice<String>, allowing allowed: Set<String>) throws {
+    init(_ args: ArraySlice<String>, allowing allowed: Set<String>, flags: Set<String> = []) throws {
         var rest = args
         while let key = rest.popFirst() {
-            guard allowed.contains(key) else { throw CLIError.unexpected }
+            guard allowed.contains(key) || flags.contains(key) else { throw CLIError.unexpected }
             guard values[key] == nil else { throw CLIError.duplicate }
+            if flags.contains(key) { values[key] = ""; continue }
             guard let value = rest.popFirst(), !value.hasPrefix("--") else { throw CLIError.missingValue }
             values[key] = value
         }

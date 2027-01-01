@@ -124,6 +124,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// A menu-bar app has no Dock icon; while the main window is open it shows one (and appears in ⌘-Tab), and hides it
     /// again when the window closes.
     func windowWillClose(_ notification: Notification) {
+        AppModel.shared.cancelPlanCreation()
         NSApp.setActivationPolicy(.accessory)
     }
 

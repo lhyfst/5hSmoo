@@ -30,7 +30,7 @@ struct MenuPanel: View {
             Divider()
             // One row: the automatic-opening switch on the left, window and quit on the right.
             HStack(spacing: 8) {
-                if let s = model.snapshot, !s.config.needsOnboarding {
+                if model.snapshot != nil, !model.needsOnboarding {
                     Toggle(tr("启用", "Enable"),
                            isOn: Binding(get: { model.automationSwitch }, set: { model.setAutomationSwitch($0) }))
                         .toggleStyle(.switch)
@@ -52,7 +52,7 @@ struct MenuPanel: View {
     private func content(_ s: StatusSnapshot) -> some View {
         let cal = s.config.plan.calendar()
         VStack(alignment: .leading, spacing: 8) {
-            if s.config.needsOnboarding {
+            if model.needsOnboarding {
                 Text(tr("还没有方案。点「设置」开始。", "No plan yet. Choose Settings to get started.")).font(.callout).foregroundStyle(.secondary)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -98,6 +98,9 @@ struct MenuPanel: View {
     }
 
     private func statusLine(_ s: StatusSnapshot, _ cal: Calendar) -> String {
+        if s.config.activeProfile?.isEmpty == true {
+            return tr("当前方案为空。在「设置 → 计划」选择或编辑方案。", "Empty plan. Choose or edit one in Settings → Plan.")
+        }
         if let block = model.blockingMessage(s) { return block }
         if model.isAnchoring { return tr("正在开窗…", "Opening…") }
         if let next = s.forecast.first(where: { $0.kind == .appAnchor }) {

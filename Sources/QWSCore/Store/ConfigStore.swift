@@ -104,8 +104,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     /// Local AC power preference, not a grant to open windows or continue a conversation.
     public var keepAwakeOnAC = false
 
-    /// Show the first-run setup only to people who have not configured anything yet.
-    public var needsOnboarding: Bool { onboardedAt == nil && plan.isEmpty }
+    /// A saved blank profile is an intentional schedule with no targets, not a new installation.
+    public var needsOnboarding: Bool { onboardedAt == nil && profiles.isEmpty && plan.isEmpty }
 
     /// Paused indefinitely, or paused for today and still before the end of the pause.
     public func isPaused(at now: Date) -> Bool { paused || (pausedUntil?.isActive(at: now) ?? false) }

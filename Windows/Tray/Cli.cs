@@ -44,10 +44,16 @@ internal static class LocalCli
             var output = Drain(child.StandardOutput, true, limit.Token);
             var errors = Drain(child.StandardError, false, limit.Token);
             await Task.WhenAll(output, errors, child.WaitForExitAsync(limit.Token)).WaitAsync(limit.Token);
-            if (child.ExitCode == 3 && arguments[0] is "plan" or "automation" or "continue" or "settings")
+            if (child.ExitCode == 3 && arguments[0] is "plan" or "profile" or "automation" or "continue" or "settings")
                 throw new UiError("本机设置已在别处修改。请重新载入，核对计划和授权后重试。", conflict: true);
             if (child.ExitCode == 4 && arguments[0] == "status")
                 throw QuotaUnavailable(await output);
+            if (child.ExitCode == 2 && arguments[0] == "plan") {
+                switch (ErrorCode(await output)) {
+                    case "plan.invalid_name": throw new UiError("方案名称不能为空或含控制字符。");
+                    case "plan.duplicate_name": throw new UiError("方案名称已存在，请换个名称。");
+                }
+            }
             if (child.ExitCode != 0)
                 throw new UiError("命令未成功。请检查本机计划设置后重试。");
             return await output;
@@ -56,16 +62,20 @@ internal static class LocalCli
         }
     }
 
-    internal static UiError QuotaUnavailable(string json)
+    private static string? ErrorCode(string json)
     {
-        string? code = null;
         try {
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out var e) &&
                 e.ValueKind == JsonValueKind.Object && e.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String)
-                code = c.GetString();
+                return c.GetString();
         } catch (JsonException) { }
-        return new UiError(code switch {
+        return null;
+    }
+
+    internal static UiError QuotaUnavailable(string json)
+    {
+        return new UiError(ErrorCode(json) switch {
             "codex.unavailable" => "未找到 Codex。请安装 Codex CLI，或将 QWS_CODEX 设为可信 codex.exe 的完整路径，再重新打开 5hSmoo。",
             "codex.read_failed" => "无法读取实时额度。请确认 Codex 已登录，再点「刷新额度」。",
             "codex.no_quota" => "Codex 没有返回可显示的额度窗口。",
@@ -107,6 +117,7 @@ internal sealed record Plan([property: JsonRequired] int Revision, [property: Js
 internal sealed record PlanNote(string Code, string Message);
 internal sealed record Change([property: JsonRequired] int Revision, [property: JsonRequired] bool Applied, Profile Profile, Window[] Windows, PlanNote[]? Notes = null);
 
+internal sealed record PlanEdit(Draft Draft, string Name, bool Create);
 internal sealed record Draft(string Blocks, string Openings, string ContinueAt)
 {
     public const string DefaultBlocks = "08:00-12:00,13:00-18:00,18:00-23:00";
@@ -158,11 +169,21 @@ internal sealed class Client(Func<string[], CancellationToken, Task<string>> run
     public Task<Status> Status(bool offline, CancellationToken stop) => Read<Status>(
         offline ? ["status", "--offline", "--json"] : ["status", "--json"], stop);
 
-    public async Task<Plan> Show(CancellationToken stop)
+    public Task<Plan> Show(CancellationToken stop) => ReadPlan(["plan", "show", "--json"], stop);
+
+    public async Task<Plan> UseProfile(string id, int expected, CancellationToken stop)
     {
-        var plan = await Read<Plan>(["plan", "show", "--json"], stop);
+        var plan = await ReadPlan(["profile", "use", id, "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
+        if (plan.Revision <= expected || plan.ActiveProfileID != id) throw new JsonException();
+        return plan;
+    }
+
+    private async Task<Plan> ReadPlan(string[] args, CancellationToken stop)
+    {
+        var plan = await Read<Plan>(args, stop);
         if (plan.Revision < 0 || plan.Profiles == null || plan.Windows == null ||
-            (plan.ActiveProfileID != null && !plan.Profiles.Any(p => p.Id == plan.ActiveProfileID)))
+            plan.Profiles.Any(p => string.IsNullOrWhiteSpace(p.Id) || p.Name == null) ||
+            (plan.ActiveProfileID == null ? plan.Profiles.Length != 0 : !plan.Profiles.Any(p => p.Id == plan.ActiveProfileID)))
             throw new JsonException();
         return plan;
     }
@@ -191,14 +212,18 @@ internal sealed class Client(Func<string[], CancellationToken, Task<string>> run
         return p.Profile.OpeningTimes; // The draft, not the stored profile, owns continuation marks.
     }
 
-    public async Task<Change> Edit(bool apply, Draft draft, int expected, CancellationToken stop)
+    public async Task<Change> Edit(bool apply, PlanEdit edit, int expected, CancellationToken stop)
     {
-        var plan = await Read<Change>(["plan", apply ? "apply" : "preview", "--blocks", draft.Blocks,
-            "--open", draft.Openings, "--continue-at", draft.ContinueAt, "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
+        var draft = edit.Draft;
+        var plan = await Read<Change>(["plan", apply ? "apply" : "preview", .. (edit.Create ? new[] { "--new" } : Array.Empty<string>()),
+            "--name", edit.Name, "--blocks", draft.Blocks, "--open", draft.Openings, "--continue-at", draft.ContinueAt,
+            "--expect-revision", expected.ToString(CultureInfo.InvariantCulture), "--json"], stop);
         static bool Matches(IEnumerable<string> values, string csv) => values.Order(StringComparer.Ordinal)
             .SequenceEqual(Draft.Items(Draft.Lines(csv)).Order(StringComparer.Ordinal));
         if (plan.Applied != apply || (apply ? plan.Revision <= expected : plan.Revision != expected) ||
             plan.Profile?.OpeningTimes == null || plan.Profile.ContinueAt == null || plan.Windows == null ||
+            string.IsNullOrWhiteSpace(plan.Profile.Id) || plan.Profile.Name != edit.Name || plan.Profile.WorkBlocks == null ||
+            !Matches(plan.Profile.WorkBlocks.Select(b => b.Start + "-" + b.End), draft.Blocks) ||
             !Matches(plan.Profile.OpeningTimes, draft.Openings) || !Matches(plan.Profile.ContinueAt, draft.ContinueAt) ||
             !Matches(plan.Windows.Select(w => w.Start), draft.Openings)) throw new JsonException();
         return plan;

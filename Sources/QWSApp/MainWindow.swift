@@ -21,7 +21,9 @@ struct MainWindow: View {
     var body: some View {
         Group {
             if model.needsOnboarding {
-                OnboardingView()
+                PlanDraftView(profile: .standardDay(name: tr("我的方案", "My plan")), firstRun: true)
+            } else if let draft = model.newPlanDraft {
+                PlanDraftView(profile: draft, firstRun: false).id(draft.id)
             } else {
                 TabView(selection: $tab) {
                     scrolling(OverviewView()).tabItem { Text(tr("概览", "Overview")) }.tag("overview")
@@ -36,7 +38,11 @@ struct MainWindow: View {
         }
         .frame(minWidth: 640, idealWidth: Self.preferredSize.width, maxWidth: .infinity,
                minHeight: 480, idealHeight: Self.preferredSize.height, maxHeight: .infinity)
-        .onAppear { model.refreshLoginItemState() }
+        .onAppear {
+            model.refreshLoginItemState()
+            // Pre-0.5.7 could leave an empty plan active before onboarding was recorded.
+            if model.activeProfile?.isEmpty == true && !CommandLine.arguments.contains("--tab") { tab = "plan" }
+        }
     }
 
     private func scrolling<V: View>(_ content: V) -> some View {
@@ -47,143 +53,115 @@ struct MainWindow: View {
     }
 }
 
-// MARK: - First run
+// MARK: - First run and new plans
 
-struct OnboardingView: View {
+private struct SavePlanStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Color.white).padding(.horizontal, 16).frame(height: 32)
+            .background(Capsule().fill(Color(red: 0.05, green: 0.36, blue: 0.80)))
+            .opacity(configuration.isPressed ? 0.78 : 1).contentShape(Capsule())
+    }
+}
+
+struct PlanDraftView: View {
     @EnvironmentObject var model: AppModel
-    @State private var draft: RefreshProfile = OnboardingView.defaultProfile
+    let firstRun: Bool
+    @State private var draft: RefreshProfile
+    @State private var name: String
+    @State private var saveError: String?
     @State private var launchAtLogin = true
     @State private var notifications = true
 
-    static var defaultProfile: RefreshProfile {
-        .standardDay(name: tr("我的方案", "My plan"))
+    init(profile: RefreshProfile, firstRun: Bool) {
+        self.firstRun = firstRun
+        _draft = State(initialValue: profile)
+        _name = State(initialValue: profile.name)
     }
 
-    /// Codex present, signed in with a subscription, and the reading carries the evidence background sending needs
-    /// (5-hour window, weekly period, usage permission, account id). A 240-minute window is NOT ready (review 12-26 v2).
-    private var codexReady: Bool {
-        guard let s = model.snapshot, !s.runtimeMissing, s.readError == nil else { return false }
-        let reading = s.reading
-        let accountType = s.account?.type ?? reading?.accountType
-        return QuotaEvidence.firstFailure(reading: reading, accountType: accountType, now: s.now,
-                                          minWeeklyRemaining: s.config.safety.minWeeklyRemainingPercent) == nil
-            && s.window.phase != .notApplicable && reading?.accountTag != nil
+    private var canOfferAutomation: Bool {
+        guard firstRun, !draft.openingTimes.isEmpty, let s = model.snapshot, let reading = s.reading,
+              !s.runtimeMissing, s.readError == nil, s.window.phase != .notApplicable else { return false }
+        return SendGate.eligibilityBlock(reading: reading, accountType: s.account?.type ?? reading.accountType,
+                                         now: s.now, safety: s.config.safety) == nil
     }
 
-    private var detecting: Bool { model.snapshot == nil || model.isRefreshing }
+    private func save(enable: Bool = false) {
+        var profile = draft
+        profile.name = name
+        let setup = firstRun ? AppModel.SetupOptions(enableAutomation: enable, launchAtLogin: launchAtLogin,
+                                                     notifications: notifications) : nil
+        saveError = model.saveNewProfile(profile, setup: setup)
+    }
 
     var body: some View {
-        // The setup scrolls; the decision row (consent text + buttons) is pinned at the bottom so the primary
-        // action is reachable on small screens and with larger text (review 12-26 v2).
         VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 9) {
+                    if firstRun { AppIconView(size: 32) }
+                    Text(firstRun ? tr("设置第一个方案", "Set up your first plan") : tr("新建方案", "New plan"))
+                        .font(.title2.bold())
+                    Spacer()
+                    if firstRun { LanguageSwitch() }
+                }
+                HStack(spacing: 10) {
+                    Text(tr("方案名称", "Plan name")).font(.headline)
+                    TextField(tr("输入方案名称", "Enter a plan name"), text: $name)
+                        .textFieldStyle(.roundedBorder).controlSize(.large)
+                        .accessibilityLabel(tr("方案名称", "Plan name"))
+                        .onChange(of: name) { _ in saveError = nil }
+                }
+            }
+            .padding(.horizontal, 18).padding(.top, 16).padding(.bottom, 8)
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .center, spacing: 12) {
-                            AppIconView(size: 44)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(Brand.name).font(.system(size: 26, weight: .bold))
-                                Text(Brand.subtitle).font(.callout).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            LanguageSwitch()
+                VStack(alignment: .leading, spacing: 12) {
+                    ProfileEditor(profile: draft, autoSave: false) { draft = $0; saveError = nil }
+                    if firstRun {
+                        Card {
+                            SwitchRow(title: tr("开机自动启动", "Open at login"), isOn: $launchAtLogin, disabled: !LoginItem.isAvailable)
+                            Divider()
+                            SwitchRow(title: tr("出问题时通知我", "Notify me about problems"), isOn: $notifications, disabled: !Notifier.isAvailable)
                         }
-                        Text(tr("让 Codex 的 5 小时额度在你工作中途恢复。", "Have Codex\u{2019}s 5-hour quota refresh in the middle of your work."))
-                            .font(.title3).fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            codexCheck
-                            if !codexReady && model.snapshot != nil {
-                                Button(tr("重新检测", "Check again")) { model.refresh(dispatch: false) }.controlSize(.small)
-                            }
-                        }
-                        .padding(.top, 4)
-                    }
-                    ProfileEditor(profile: draft, autoSave: false) { draft = $0 }
-                    Card {
-                        SwitchRow(title: tr("开机自动启动", "Open at login"), detail: tr("登录后在菜单栏后台运行，不打扰你", "Runs quietly in the menu bar after you log in"), isOn: $launchAtLogin,
-                                  disabled: !LoginItem.isAvailable)
-                        Divider()
-                        SwitchRow(title: tr("出问题时通知我", "Notify me about problems"), detail: tr("例如自动开窗连续失效；一切正常时不会通知", "e.g. automatic opening keeps failing; silent when all is well"), isOn: $notifications,
-                                  disabled: !Notifier.isAvailable)
                     }
                 }
-                .padding(22)
+                .padding(.horizontal, 18).padding(.vertical, 8)
             }
             Divider()
-            HStack(alignment: .center, spacing: 16) {
-                consentText
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 6) {
-                    Button(codexReady ? tr("启用自动开窗", "Turn on automatic opening") : tr("保存方案", "Save plan")) {
-                        model.completeOnboarding(profile: draft, enableAutomation: codexReady,
-                                                 launchAtLogin: launchAtLogin, notifications: notifications)
+            VStack(alignment: .leading, spacing: 8) {
+                if let error = model.nameIssue(name) ?? saveError {
+                    Label(error, systemImage: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 12) {
+                    footer.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(tr("取消", "Cancel")) { model.cancelPlanCreation() }
+                        .keyboardShortcut(.cancelAction).controlSize(.large)
+                    if canOfferAutomation {
+                        Button(tr("保存并启用", "Save and enable")) { save(enable: true) }.controlSize(.large)
                     }
-                    .buttonStyle(.borderedProminent)
-                    // Enter acts on the primary action only once the state is known, so a detection finishing
-                    // mid-typing cannot turn a keystroke into "enable" (review 12-26 v2).
-                    .keyboardShortcut(codexReady ? .defaultAction : nil)
-                    .controlSize(.large)
-                    .disabled(draft.isEmpty)
-                    if codexReady {
-                        Button(tr("仅查看，不自动开窗", "View only, never open automatically")) {
-                            model.completeOnboarding(profile: draft, enableAutomation: false,
-                                                     launchAtLogin: launchAtLogin, notifications: notifications)
-                        }
-                        .buttonStyle(.link).font(.caption)
-                    }
+                    Button(tr("保存方案", "Save plan")) { save() }
+                        .keyboardShortcut("s", modifiers: .command).buttonStyle(SavePlanStyle())
                 }
             }
-            .padding(.horizontal, 22).padding(.vertical, 14)
-        }
-        .background(Color.gray.opacity(0.07))
-    }
-
-    /// State the actual openings the user is authorizing, including evening starts that cross midnight.
-    private var consentText: some View {
-        let times = draft.openingTimes.map(\.description).joined(separator: tr("、", ", "))
-        return VStack(alignment: .leading, spacing: 3) {
-            if times.isEmpty {
-                Text(tr("没有安排开窗，保存后不会自动开窗。", "No openings scheduled. Saving this plan will not open any windows.")).foregroundStyle(.secondary)
-            } else {
-                Text(tr("每天尝试开窗：\(times)", "Try to open daily at \(times)")).fontWeight(.semibold)
-                Text(tr("第一次计费请求开始 5 小时窗口。自动开窗消耗少量额度，不增加额度；关闭窗口后仍在后台运行，可在菜单栏暂停。", "The first billable request starts a five-hour window. Automatic opening uses a little quota and adds none. It keeps running after you close this window; pause it from the menu bar."))
-                    .foregroundStyle(.secondary)
-                DisclosureGroup(tr("如何工作", "How it works")) {
-                    Text(MachineRule.text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                .font(.callout)
-            }
-            if !codexReady && model.snapshot != nil {
-                Text(tr("Codex 还没就绪。先保存方案，检测通过后在菜单栏小窗打开「启用」。", "Codex is not ready. Save your plan, then turn on Enable in the menu bar panel once the check passes.")).foregroundStyle(Palette.warn)
-            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
         }
     }
 
     @ViewBuilder
-    private var codexCheck: some View {
-        let s = model.snapshot
-        if s?.runtimeMissing == true {
-            Pill(text: tr("没有找到 Codex：请先安装 ChatGPT（Codex）桌面版并登录", "Codex not found: install the ChatGPT (Codex) desktop app and sign in"), color: .red, systemImage: "xmark")
-        } else if let s, let type = s.account?.type ?? s.reading?.accountType {
-            let failure = QuotaEvidence.firstFailure(reading: s.reading, accountType: type, now: s.now,
-                                                     minWeeklyRemaining: s.config.safety.minWeeklyRemainingPercent)
-            if type != "chatgpt" {
-                Pill(text: tr("当前 Codex 不是 ChatGPT 订阅登录，5 小时额度窗口不适用", "Codex is not signed in with a ChatGPT subscription; the 5-hour window does not apply"), color: Palette.warn, systemImage: "exclamationmark")
-            } else if s.window.phase == .notApplicable {
-                Pill(text: tr("这个账号没有 5 小时额度窗口，无需调度", "This account has no 5-hour window; nothing to schedule"), color: Palette.warn, systemImage: "exclamationmark")
-            } else if let failure {
-                Pill(text: tr("已登录 ChatGPT，但不能自动开窗：", "Signed in to ChatGPT, but automatic opening is not possible: ") + failure.message, color: Palette.warn, systemImage: "exclamationmark")
-            } else if s.reading?.accountTag == nil {
-                Pill(text: tr("已登录 ChatGPT，但后端没有返回账号标识，无法确认是同一账号", "Signed in to ChatGPT, but no account id was returned; cannot check it is the same account"), color: Palette.warn, systemImage: "exclamationmark")
-            } else {
-                Pill(text: tr("已检测到 Codex · ChatGPT 订阅登录", "Codex found · ChatGPT subscription") + (s.reading?.planType.map { " · \($0)" } ?? ""), color: Palette.good,
-                     systemImage: "checkmark")
-            }
-        } else if s?.readError != nil {
-            Pill(text: tr("读不到 Codex 额度：请打开 Codex 确认已登录", "Cannot read the Codex quota: open Codex and check you are signed in"), color: Palette.warn, systemImage: "exclamationmark")
+    private var footer: some View {
+        if draft.openingTimes.isEmpty {
+            Text(tr("未安排开窗，保存后不会自动开窗。", "No openings scheduled. This plan won’t open windows."))
+        } else if canOfferAutomation {
+            Text(tr("启用后，按计划使用当前登录的个人 Plus 账号，消耗少量额度。", "Enabling uses a little quota on the personal Plus account signed in at each opening."))
+        } else if firstRun {
+            Text(tr("可先保存。Codex 就绪后，在菜单栏小窗打开「启用」。", "Save now. Once Codex is ready, turn on Enable in the menu bar panel."))
+            Button(tr("重新检测", "Check again")) { model.refresh(dispatch: false) }
+                .controlSize(.small).disabled(model.isRefreshing)
         } else {
-            HStack(spacing: 6) { ProgressView().controlSize(.small); Text(tr("正在检测 Codex…", "Checking Codex…")).font(.callout) }
+            Text(model.automationSwitch
+                 ? tr("保存后切换到新方案，自动开窗保持启用。", "Saving switches to this plan. Automatic opening stays enabled.")
+                 : tr("保存后切换到新方案，不改变启用设置。", "Saving switches to this plan without changing permissions."))
         }
     }
 }
@@ -569,14 +547,6 @@ enum ContinuationText {
         case "continue.refused_repeatedly": return tr("Codex 多次拒绝，已放弃", "refused repeatedly, gave up")
         default: return code
         }
-    }
-}
-
-/// The machine rule shown when automatic opening is first turned on (launch scope 12-26 §1).
-enum MachineRule {
-    static var text: String {
-        tr("按这台 Mac 上的计划，使用 Codex 当前登录的个人 Plus 账号。切换到另一个符合条件的个人账号后，计划仍生效。开窗会消耗少量额度，可随时暂停。",
-           "Follows the plan on this Mac and uses the personal Plus account Codex is currently signed in to. If you switch to another eligible personal account, the plan keeps working. Opening a window uses a little quota; pause any time.")
     }
 }
 

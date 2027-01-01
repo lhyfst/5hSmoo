@@ -16,9 +16,8 @@ internal static class SelfTest
         internal int Revision, Writes, Calls, PermissionWrites, PowerWrites, Recommendations;
         internal bool NoQuota, OpeningEnabled, ContinuationEnabled, KeepAwakeOnAC, WrongPreviewMark;
         internal string LastEdit = "";
-        private string[]? savedMarks;
-        private object Profile(string[] marks) => new { id = "test", name = "离线示例", openingTimes = Draft.DefaultOpenings.Split(','),
-            workBlocks = Draft.DefaultBlocks.Split(',').Select(b => new { start = b[..5], end = b[6..] }), continueAt = marks };
+        private readonly Dictionary<string, Profile> saved = [];
+        internal string? ActiveID;
         private void MatchRevision(string raw)
         {
             if (!int.TryParse(raw, out int expected) || expected != Revision) throw new UiError("设置已在别处修改。请重新载入。", true);
@@ -32,10 +31,12 @@ internal static class SelfTest
                 return """{"source":"live","reading":{"short":{"usedPercent":37.5,"windowMinutes":300,"resetsAt":"2030-01-02T03:04:00Z"},"weekly":null},"readError":null,"automation":{"canSend":false}}""";
             var windows = new[] { new { start = "05:00", refresh = "10:00" }, new { start = "10:00", refresh = "15:00" },
                 new { start = "15:00", refresh = "20:00" }, new { start = "20:00", refresh = "01:00" } };
-            if (args.SequenceEqual(["plan", "show", "--json"]))
+            if (args is ["profile", "use", _, "--expect-revision", _, "--json"]) {
+                MatchRevision(args[4]); Check(saved.ContainsKey(args[2]), "unknown profile"); ActiveID = args[2]; ++Revision; ++Writes;
+            }
+            if (args[0] == "profile" || args.SequenceEqual(["plan", "show", "--json"]))
                 return JsonSerializer.Serialize(new { revision = Revision, openingEnabled = OpeningEnabled, continuationEnabled = ContinuationEnabled, keepAwakeOnAC = KeepAwakeOnAC,
-                    profiles = savedMarks == null ? Array.Empty<object>() : new[] { Profile(savedMarks) }, activeProfileID = savedMarks == null ? null : "test",
-                    windows = savedMarks == null ? [] : windows });
+                    profiles = saved.Values, activeProfileID = ActiveID, windows = ActiveID == null ? [] : windows });
             if (args is ["settings", "keep-awake", "on" or "off", "--expect-revision", _, "--json"]) {
                 MatchRevision(args[4]); ++PowerWrites; ++Revision; KeepAwakeOnAC = args[2] == "on";
                 return JsonSerializer.Serialize(new { revision = Revision, openingEnabled = OpeningEnabled, continuationEnabled = ContinuationEnabled, keepAwakeOnAC = KeepAwakeOnAC });
@@ -51,12 +52,17 @@ internal static class SelfTest
                 if (args[0] == "automation") OpeningEnabled = args[1] == "on"; else ContinuationEnabled = args[1] == "on";
                 return JsonSerializer.Serialize(new { revision = Revision, openingEnabled = OpeningEnabled, continuationEnabled = ContinuationEnabled });
             }
-            Check(args is ["plan", "preview" or "apply", "--blocks", Draft.DefaultBlocks, "--open", Draft.DefaultOpenings,
+            bool create = args[2] == "--new";
+            var edit = args[(create ? 3 : 2)..];
+            Check(args[0] == "plan" && args[1] is "preview" or "apply" && edit is ["--name", _, "--blocks", Draft.DefaultBlocks, "--open", Draft.DefaultOpenings,
                 "--continue-at", "none" or "20:00", "--expect-revision", _, "--json"], "unexpected command or changed draft");
-            LastEdit = string.Join(' ', args); MatchRevision(args[9]);
-            bool applied = args[1] == "apply"; string[] marks = args[7] == "none" ? [] : args[7].Split(',');
-            if (applied) { ++Revision; ++Writes; savedMarks = marks; }
-            return JsonSerializer.Serialize(new { revision = Revision, applied, profile = Profile(!applied && WrongPreviewMark ? ["05:00"] : marks), windows });
+            LastEdit = string.Join(' ', args); MatchRevision(edit[9]);
+            bool applied = args[1] == "apply"; string[] marks = edit[7] == "none" ? [] : edit[7].Split(',');
+            string id = create ? $"new-{saved.Count + 1}" : ActiveID ?? "test";
+            var result = new Profile(id, edit[1], Draft.DefaultOpenings.Split(','),
+                Draft.DefaultBlocks.Split(',').Select(b => new WorkBlock(b[..5], b[6..])).ToArray(), !applied && WrongPreviewMark ? ["05:00"] : marks);
+            if (applied) { ++Revision; ++Writes; ActiveID = result.Id; saved[result.Id] = result; }
+            return JsonSerializer.Serialize(new { revision = Revision, applied, profile = result, windows });
         }
     }
 
@@ -150,7 +156,38 @@ internal static class SelfTest
                     Check(data.PowerWrites == 2 && !data.KeepAwakeOnAC && power.Text.EndsWith("已关闭") && marks.Text == "20:00" && loginWrites == 2, "guarded power off without plan/registration writes");
                     loginState = new(false, false, "合成冲突"); await form.LoadPlan();
                     Check(!login.Enabled && loginWrites == 2 && form.State.canPreview, "foreign login entry never overwritten on load; plan remains editable");
-                    Console.WriteLine("PASS 5hSmoo tray: native tabs, timeline, quota, reversible work-hours draft, guarded previews, tray authorization, independent power and login settings"); exit = 0;
+                    var name = Find<TextBox>("方案名称"); var list = Find<ComboBox>("当前方案"); var create = Find<Button>("新建方案");
+                    var cancel = Find<Button>("取消草稿"); var save = Find<Button>("保存预览");
+                    create.PerformClick(); calls = data.Calls;
+                    Check(name.Text == "新方案" && points.Text == "" && marks.Text == "" && !list.Enabled && cancel.Enabled && data.ActiveID == "test", "new draft leaves current profile active");
+                    name.Text = "  "; await form.PreviewPlan();
+                    Check(form.State.note.Contains("不能为空") && !save.Enabled && data.Calls == calls, "blank name rejected inline");
+                    name.Text = " 我的方案 "; await form.PreviewPlan();
+                    Check(form.State.note.Contains("已存在") && data.Calls == calls, "duplicate name rejected inline");
+                    cancel.PerformClick();
+                    Check(name.Text == "我的方案" && marks.Text == "20:00" && !cancel.Enabled && data.Calls == calls, "cancel restores name and marks locally");
+                    create.PerformClick(); name.Text = " 周末 A "; form.FillDefault(); await form.PreviewPlan(); name.Focus();
+                    Check(save.Enabled && !save.Focused && !save.UseVisualStyleBackColor && save.ForeColor == Color.White && save.BackColor.GetBrightness() < .5f &&
+                        data.LastEdit.Contains("preview --new --name 周末 A --blocks") && data.Writes == 1, "named preview retains contrast without focus; no write");
+                    name.Text = "周末 B"; Check(!save.Enabled, "rename invalidates preview");
+                    await form.PreviewPlan(); await form.SavePlan();
+                    Check(prompts[^1].Contains("新建并切换到「周末 B」") && data.LastEdit.Contains("apply --new --name 周末 B --blocks") &&
+                        data.Writes == 2 && data.ActiveID == "new-2" && list.Enabled && list.Items.Count == 2, "new profile saved separately");
+                    name.Text = "我的方案"; await form.PreviewPlan(); Check(form.State.note.Contains("已存在"), "rename to existing profile rejected");
+                    cancel.PerformClick(); Check(name.Text == "周末 B" && marks.Text == "", "cancel rename restores current name");
+                    var original = list.Items.Cast<Profile>().Single(p => p.Id == "test");
+                    consent = false; await form.SwitchPlan(original); Check(data.Writes == 2 && name.Text == "周末 B", "declined switch leaves active plan untouched");
+                    consent = true; await form.SwitchPlan(original);
+                    Check(data.Writes == 3 && data.ActiveID == "test" && name.Text == "我的方案" && marks.Text == "20:00" && data.PermissionWrites == 4, "confirmed switch restores previous plan without permission changes");
+                    name.Text = "工作日"; await form.PreviewPlan(); await form.SavePlan();
+                    Check(data.Writes == 4 && data.ActiveID == "test" && name.Text == "工作日" && list.Items.Count == 2, "rename updates only active plan");
+                    create.PerformClick(); form.FillDefault(); await form.PreviewPlan();
+                    Check(save.Enabled, "third plan preview has a distinct ID");
+                    ++data.Revision; await form.SavePlan();
+                    Check(!save.Enabled && cancel.Enabled && name.Text == "新方案" && data.Writes == 4 && !form.State.canPreview &&
+                        form.State.note.Contains("重新载入"), "stale new plan stays cancellable");
+                    await form.CancelDraft(); Check(name.Text == "工作日" && marks.Text == "20:00" && form.State.canPreview && data.Writes == 4, "cancel reads back after conflict");
+                    Console.WriteLine("PASS 5hSmoo tray: native tabs, timeline, quota, reversible work-hours draft, named plans, guarded previews, tray authorization, independent power and login settings"); exit = 0;
                 } catch (Exception e) { Console.Error.WriteLine("FAIL 5hSmoo tray self-test: " + e.Message); }
                 finally { consent = true; form.Close(); }
             };

@@ -7,6 +7,7 @@ struct PlanView: View {
     @EnvironmentObject var model: AppModel
     @State private var renaming: RefreshProfile?
     @State private var newName = ""
+    @State private var renameError: String?
     @State private var confirmDelete = false
     @State private var resetCandidate: (profile: RefreshProfile, revision: Int)?
     @State private var resetError: String?
@@ -19,6 +20,10 @@ struct PlanView: View {
                 Text(resetError).font(.caption).foregroundStyle(.red)
             }
             if let p = model.activeProfile {
+                if p.isEmpty && model.profiles.count > 1 {
+                    Text(tr("当前方案为空。可从上方切回已有方案，或直接编辑时间轴。", "This plan is empty. Choose a saved plan above or edit the timeline."))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 ProfileEditor(profile: p).id(p.id)
             } else {
                 Card {
@@ -32,10 +37,12 @@ struct PlanView: View {
         .sheet(item: $renaming) { p in
             VStack(alignment: .leading, spacing: 12) {
                 Text(tr("重命名方案", "Rename plan")).font(.headline)
-                TextField(tr("名字", "Name"), text: $newName).frame(width: 260).onSubmit { finishRename(p) }
+                TextField(tr("方案名称", "Plan name"), text: $newName).frame(width: 280)
+                    .onChange(of: newName) { _ in renameError = nil }
+                if let renameError { Text(renameError).font(.caption).foregroundStyle(.red).frame(width: 280, alignment: .leading) }
                 HStack {
                     Spacer()
-                    Button(tr("取消", "Cancel")) { renaming = nil }
+                    Button(tr("取消", "Cancel")) { renaming = nil }.keyboardShortcut(.cancelAction)
                     Button(tr("好", "OK")) { finishRename(p) }.keyboardShortcut(.defaultAction)
                 }
             }
@@ -50,16 +57,19 @@ struct PlanView: View {
         HStack(spacing: 10) {
             Text(tr("方案", "Plan")).font(.system(size: 13, weight: .semibold))
             Picker("", selection: Binding(get: { model.activeProfile?.id ?? "" }, set: { model.activateProfile(id: $0) })) {
+                if model.activeProfile == nil { Text(tr("选择方案", "Choose plan")).tag("") }
                 ForEach(model.snapshot?.config.selectableProfiles ?? []) { p in Text(p.name).tag(p.id) }
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .fixedSize()
+            .frame(maxWidth: 220)
             Menu {
                 Button(tr("复制当前方案", "Duplicate current plan")) { model.newProfile(copying: model.activeProfile) }
+                    .disabled(model.activeProfile == nil)
                 Button(tr("新建空白方案", "New empty plan")) { model.newProfile(copying: nil) }
                 Divider()
                 Button(tr("重命名…", "Rename…")) {
+                    renameError = nil
                     newName = model.activeProfile?.name ?? ""
                     renaming = model.activeProfile
                 }
@@ -114,8 +124,9 @@ struct PlanView: View {
     }
 
     private func finishRename(_ p: RefreshProfile) {
-        model.renameProfile(id: p.id, to: newName)
-        renaming = nil
+        if let issue = model.nameIssue(newName, excluding: p.id) { renameError = issue; return }
+        if model.renameProfile(id: p.id, to: newName) { renaming = nil }
+        else { renameError = model.lastError }
     }
 }
 

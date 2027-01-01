@@ -29,7 +29,7 @@ private func run(_ raw: [String]) throws -> Reply {
         smoo status [--offline]
         smoo plan show
         smoo plan preview|apply [--blocks HH:mm-HH:mm,...|none] [--open HH:mm,...|none]
-                                [--continue-at HH:mm,...|none] [--name NAME] [--expect-revision N]
+                                [--continue-at HH:mm,...|none] [--new] [--name NAME] [--expect-revision N]
         smoo plan recommend [--blocks HH:mm-HH:mm,...]
         smoo profile list
         smoo profile use <ID|NAME> [--expect-revision N]
@@ -41,6 +41,7 @@ private func run(_ raw: [String]) throws -> Reply {
         \(tr("所有命令可加 --json；QWS_LANG=en 可切换英文。status 绝不发送消息；离线模式不读取 Codex，也不显示缓存。", "Add --json to any command. Set QWS_LANG=zh for Chinese. Status never sends a message; offline mode skips Codex and never shows cached quota."))
         \(tr("--open 指每天的开窗时刻，不是刷新时刻。--continue-at 只能标记其中的时刻。none 表示清空；省略标记时，保留仍在计划内的标记。", "--open sets daily opening times, not reset times. --continue-at marks a subset of those openings. Use none to clear a list; omitted marks are kept for openings still in the plan."))
         \(tr("preview 和 recommend 不写入；apply 只保存计划，不更改授权。", "Preview and recommend write nothing. Apply saves the plan without changing permissions."))
+        \(tr("--new --name NAME 从空白新建独立方案，apply 时才切换；否则编辑当前方案。", "Use --new --name NAME to start a separate blank plan and switch only on apply. Otherwise edit the active plan."))
         \(tr("automation on 允许本机在计划时刻用当前登录的合资格个人 Plus 账号开窗；continue on 另行允许在标记的开窗时刻查找并续跑因五小时额度中断的对话。单独开启续跑不会发送。", "Automation on allows planned requests on this installation using the currently signed-in eligible personal Plus account. Continue on additionally allows finding and resuming conversations interrupted by the five-hour limit at marked openings. Continuation alone does not send."))
         \(tr("保持托盘运行即可调度。scheduler run 是托盘的子进程命令，需要父进程保持标准输入管道打开。", "Keep the tray running for scheduled actions. Scheduler run is the tray worker and requires its parent to keep a stdin pipe open."))
         \(tr("示例（含空格的值用双引号）：", "Examples (quote values containing spaces):"))

@@ -115,6 +115,8 @@ try {
     Check ($helpText.Contains('plan preview')) 'Help missing plan commands.'
     $hasAutomation = $helpText.Contains('--continue-at')
     $hasScheduleParity = $helpText.Contains('settings keep-awake')
+    $hasNamedPlans = $helpText.Contains('--new')
+    Check (([version]($v.version -split '[-+]')[0] -lt [version]'0.5.7') -or $hasNamedPlans) 'New package missing --new in help.'
     Check (([version]($v.version -split '[-+]')[0] -lt [version]'0.5.3') -or $hasScheduleParity) 'New package missing settings keep-awake in help; refusing to run only legacy checks.'
     Check (-not $Automation -or $hasAutomation) 'The requested automation acceptance needs an automation-enabled package.'
     $okTrace = "launch`ninitialize`ninitialized`naccount/read`naccount/rateLimits/read`n"
@@ -287,6 +289,17 @@ public static class SmooLoginSmoke {
     $shown = Run-Cli @('plan', 'show')
     Check ($lost.error.code -eq 'config.revision_conflict' -and $won.applied -and $shown.revision -eq 2 -and
         $shown.profiles[0].name -ceq '烟测 Plan' -and $shown.windows.Count -eq 1 -and $shown.windows[0].start -eq $won.profile.openingTimes[0]) 'Winning plan did not survive a separate read.'
+    if ($hasNamedPlans) {
+        $unchangedHash = (Get-FileHash -LiteralPath $config).Hash
+        $new = @('plan','apply','--new','--expect-revision','2')
+        Check ((Run-Cli $new 2).error.code -ceq 'plan.invalid_name') 'Missing name accepted.'
+        Check ((Run-Cli ($new + @('--name','  ')) 2).error.code -ceq 'plan.invalid_name') 'Blank name accepted.'
+        Check ((Run-Cli ($new + @('--name',' 烟测 Plan ')) 2).error.code -ceq 'plan.duplicate_name') 'Existing name accepted.'
+        $fresh = Run-Cli @('plan','preview','--new','--name',' 独立方案 ','--expect-revision','2')
+        Check (-not $fresh.applied -and $fresh.profile.id -cne $shown.activeProfileID -and $fresh.profile.name -ceq '独立方案' -and
+            $fresh.windows.Count -eq 0 -and $fresh.profile.workBlocks.Count -eq 0 -and $fresh.profile.continueAt.Count -eq 0 -and
+            (Get-FileHash -LiteralPath $config).Hash -ceq $unchangedHash) 'New-plan preview wrote config or copied the active plan.'
+    }
     Check ((Calls) -ceq $before) 'Local plans contacted provider.'
     Write-Host 'PASS plans: recommendation, preview, confirmed save, stale and concurrent revision checks.'
 

@@ -51,7 +51,7 @@ public sealed class SmooTestWindow {
     public bool Ready(string caption) => Own(Button(caption));
     public bool Click(string caption) {
         // An accidental caption substitution cannot toggle authorizations or login registration.
-        if (!(new[]{"刷新额度","填入默认排程","按工作时段推荐","撤销推荐","预览草稿","保存预览","重新载入","开窗＋继续"}).Contains(caption)) return false;
+        if (!(new[]{"刷新额度","填入默认排程","按工作时段推荐","撤销推荐","预览草稿","保存预览","重新载入","开窗＋继续","新建方案","取消草稿"}).Contains(caption)) return false;
         var button = Button(caption);
         return Own(button) && PostMessageW(button, 0x00F5, IntPtr.Zero, IntPtr.Zero); // BM_CLICK, async: save opens a modal loop
     }
@@ -220,6 +220,30 @@ $desktop = Start-Isolated $gui; $ui = Get-TestWindow
 Wait-Captions @($offlineText, $name, "本机修订 $savedRevision")
 if ($hasScheduleParity) { Open-PlanPage }
 Wait-Captions $pairs
+if ($hasNamedPlans) {
+    $phase = 'cancel new named draft and restore saved plan'
+    Press '新建方案'; Wait-Captions @('新建草稿', '新方案')
+    Press '填入默认排程'; Wait-Captions @('默认排程已填入草稿')
+    Press '预览草稿'; Wait-Captions @("已预览修订 $savedRevision 的草稿")
+    Assert-State $afterRefresh $savedHash
+    Press '取消草稿'; Wait-Captions (@('已取消草稿', $name, '07:00-11:00') + $pairs)
+    Check (-not $ui.Ready('保存预览')) 'Cancelled draft still saveable.'
+    Assert-State $afterRefresh $savedHash
+    $phase = 'create independent plan only on confirmed save'
+    Press '新建方案'; Wait-Captions @('新建草稿', '新方案')
+    Press '填入默认排程'; Wait-Captions @('默认排程已填入草稿')
+    Press '预览草稿'; Wait-Captions @("已预览修订 $savedRevision 的草稿")
+    Assert-State $afterRefresh $savedHash
+    Press '保存预览'; $null = Wait-UI { $ui.Answer(6) }
+    Wait-Captions @('已保存到本机', "本机修订 $($savedRevision + 1)")
+    $created = Run-Cli @('plan','show')
+    $old = @($created.profiles | Where-Object { $_.id -ceq $plan.activeProfileID })
+    $new = @($created.profiles | Where-Object { $_.id -ceq $created.activeProfileID })
+    Check ($created.profiles.Count -eq 2 -and $old.Count -eq 1 -and $new.Count -eq 1 -and $old[0].name -ceq $name -and
+        ($old[0].openingTimes -join ',') -ceq $times -and ($old[0].continueAt -join ',') -ceq '20:00' -and
+        $new[0].name -ceq '新方案' -and $new[0].continueAt.Count -eq 0 -and -not $created.openingEnabled -and -not $created.continuationEnabled) 'New plan replaced old plan, inherited marks or changed grants.'
+    $savedHash = (Get-FileHash -LiteralPath $config).Hash
+}
 Close-Desktop; Assert-State $afterRefresh $savedHash
 Write-Host 'PASS production WinForms: offline launch/relaunch, one manual read, real preview, decline without write, confirmed save +1 and exact packaged CLI readback.'
 if ($hasScheduleParity) { Write-Host 'PASS native Overview/Plan, settings order, timeline drag/add/select/continue, reversible recommendation and reload without granting or sending.' }

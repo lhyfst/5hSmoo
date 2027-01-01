@@ -132,6 +132,20 @@ final class PlanPresetTests: XCTestCase {
         XCTAssertFalse(d.needsOnboarding)
     }
 
+    func testStoredBlankPlanIsNeverFirstRunEvenOnOlderInstallations() throws {
+        var config = AppConfig()
+        config.upsertProfile(RefreshProfile(name: "My plan"), activate: true)
+        XCTAssertTrue(config.plan.isEmpty)
+        XCTAssertNil(config.onboardedAt)
+        XCTAssertFalse(config.needsOnboarding)
+        config.upsertProfile(.standardDay(name: "Work"), activate: true)
+        config.upsertProfile(RefreshProfile(name: "Empty"), activate: true)
+        let restarted = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
+        XCTAssertTrue(restarted.plan.isEmpty)
+        XCTAssertFalse(restarted.needsOnboarding)
+        XCTAssertEqual(restarted.activeProfile?.name, "Empty")
+    }
+
     func testOlderConfigWithoutNewFieldsDecodes() throws {
         let store = ConfigStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("smoo-preset-\(UUID().uuidString)"))
         try store.update(by: "test") { $0.plan = PlanPreset.late.plan(includeWeekends: false) }
