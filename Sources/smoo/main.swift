@@ -6,7 +6,7 @@ smoo — 5hSmoo · Codex 五小时额度助手 \(smooVersion)
 
 让 Codex 的 5 小时额度窗口尽量在你的专注时段中间刷新。
 后台开窗需 smoo automation on、菜单栏 App 在运行且 Mac 醒着；手动开窗需 smoo anchor --yes。
-默认只发送极小的 "Reply with OK."。若另行开启 smoo continue on 并标记了开窗时点，符合条件的原对话可在该时点收到继续指令，可能修改项目并消耗额度。仅刷新时点不会发送。
+默认只发送极小的 "Reply with OK."。另行允许续跑后，符合条件的原对话可在允许的开窗时机收到继续指令，可能修改项目并消耗额度。
 
 用法：smoo <命令> [选项]   （任意命令加 --json 输出结构化结果）
 
@@ -35,7 +35,10 @@ smoo — 5hSmoo · Codex 五小时额度助手 \(smooVersion)
                                    最近的对话及最后一个回合状态，标出因额度用完而中断的（不读对话消息；
                                    默认隐藏标题和对话 ID，可放心粘贴）
   continue [status|on [--hours N]|off]
-                                   允许在已标记的计划开窗时点，用符合条件的原对话继续任务；回查 1–72 小时，没标记就不续跑
+                                   在选定的开窗时机续跑符合条件的任务；回查 1–72 小时
+  plan preview|apply --mode automatic --continuation on|off [--hours all|22:00-06:00]
+  plan preview|apply --mode scheduled --continuation on|off --missed delay|skip --resume marked|every
+                                   切换开窗方式不改变后台开关。apply 需 --confirm --expect-revision N。
   repair ledger                    开窗记录损坏时移到一旁（原件保留），恢复自动开窗
   log [--tail N] [--kind anchor|decision|power|read|notice|config]
                                    调试日志：开窗、跳过原因、睡眠唤醒、读取失败、通知、配置变化
@@ -55,7 +58,7 @@ smoo — 5hSmoo · 5-hour quota planner for Codex \(smooVersion)
 
 Starts Codex's 5-hour quota window early so it tends to refresh in the middle of your work.
 Background opening requires smoo automation on, a running menu-bar app and an awake Mac. A manual opening requires smoo anchor --yes.
-The default request is a tiny "Reply with OK.". With smoo continue on and a marked opening, eligible conversations may instead receive a continuation, changing the project and using quota. A refresh-only point sends nothing.
+The default request is a tiny "Reply with OK.". If continuation is separately enabled, an eligible opening can resume interrupted conversations, changing projects and using quota.
 
 Usage: smoo <command> [options]   (add --json to any command for structured output)
 
@@ -84,7 +87,10 @@ Usage: smoo <command> [options]   (add --json to any command for structured outp
                                    recent conversations and their last turn status (no messages read;
                                    titles and ids hidden unless --show-titles)
   continue [status|on [--hours N]|off]
-                                   allow eligible interrupted conversations to resume at marked plan openings only (look back 1–72 h); no marks means no continuation
+                                   resume eligible interrupted conversations at permitted openings (look back 1–72 h)
+  plan preview|apply --mode automatic --continuation on|off [--hours all|22:00-06:00]
+  plan preview|apply --mode scheduled --continuation on|off --missed delay|skip --resume marked|every
+                                   does not toggle background opening; apply requires --confirm --expect-revision N
   repair ledger                    move a damaged open-window record aside (kept) and resume
   log [--tail N] [--kind anchor|decision|power|read|notice|config]
                                    debug log: openings, skip reasons, sleep/wake, read failures, notices, config

@@ -48,6 +48,7 @@ enum Commands {
                 "officialRoute": route.looksLikeOfficialRoute,
                 "plan": ["revision": config.revision, "today": today.map { ["start": $0.start, "end": $0.end] }],
                 "strategy": config.strategy.map { Output.encodable($0) } as Any,
+                "opening": Output.encodable(config.opening),
                 "paused": config.paused,
                 "next": actionObj,
                 "forecast": forecast.map { ["time": $0.time, "kind": $0.kind.rawValue, "estimated": true] },
@@ -78,7 +79,9 @@ enum Commands {
             lines.append(tr("请求线路：⚠︎ 配置了 ", "Route: ⚠︎ configured ") + "\(route.configuredProvider ?? route.configuredProfile ?? tr("自定义线路", "a custom route"))\(route.providerBaseHost.map { " (\($0))" } ?? "")" + tr("，请求可能不走订阅额度", "; requests may not use the subscription quota"))
         }
         lines.append(tr("今天：", "Today: ") + (today.isEmpty ? tr("无专注段", "no work time") : today.map { "\(Fmt.time($0.start, calendar: calendar))-\(Fmt.time($0.end, calendar: calendar))" }.joined(separator: tr("、", ", "))))
-        if let sel = config.strategy {
+        if config.opening.configured {
+            lines.append(openingSummary(config))
+        } else if let sel = config.strategy {
             let name = StrategyNames.name(sel.id)
             lines.append(tr("策略：", "Strategy: ") + "\(name) (\(sel.id))" + (config.paused ? tr(" · 已暂停", " · paused") : ""))
         } else {
@@ -196,7 +199,7 @@ enum Commands {
             let issues = config.plan.validate()
             checks.append(Check(id: "config", status: issues.isEmpty ? "ok" : "fail",
                                 summary: "配置 \(store.configURL.path) · 修订号 \(config.revision)" + (issues.isEmpty ? "" : " · 问题：\(issues.map(\.message).joined(separator: "；"))")))
-            if config.plan.isEmpty { checks.append(Check(id: "plan", status: "warn", summary: "还没有计划：用 smoo plan apply 设置专注段")) }
+            if config.opening.mode == .scheduled && config.plan.isEmpty { checks.append(Check(id: "plan", status: "warn", summary: "还没有计划：用 smoo plan apply 设置开窗时间")) }
             if let sel = config.strategy {
                 let ok = (try? StrategyRegistry.make(sel.id, sel.parameters)) != nil
                 checks.append(Check(id: "strategy", status: ok ? "ok" : "fail", summary: ok ? "试用策略 \(sel.id)" : "策略 \(sel.id) 无效"))
@@ -461,11 +464,18 @@ enum Commands {
             if json {
                 Output.json(["revision": config.revision, "activeProfileID": activeID as Any,
                              "profiles": profiles.map(profileJSON), "autoContinueOn": config.automation.autoContinue,
+                             "opening": Output.encodable(config.opening),
                              "windows": config.activeProfile.map(windowsJSON) ?? [], "points": config.activeProfile.map(pointsJSON) ?? [],
                              "notes": config.activeProfile.map(notesJSON) ?? []])
                 return
             }
-            if profiles.isEmpty { print(tr("还没有方案。用 smoo plan preview --open 05:00,10:00,15:00,20:00 预览，或用 smoo profile use standard-day 选择默认方案", "No plan yet. Preview with smoo plan preview --open 05:00,10:00,15:00,20:00 or select the default with smoo profile use standard-day")); return }
+            if config.opening.configured { print(openingSummary(config)) }
+            if config.opening.mode == .automatic {
+                if profiles.isEmpty { return }
+                print(tr("保留的定时方案（当前不执行）：", "Saved schedules (inactive):"))
+            } else if profiles.isEmpty {
+                print(tr("还没有方案。用 smoo plan preview --open 05:00,10:00,15:00,20:00 预览，或用 smoo profile use standard-day 选择默认方案", "No plan yet. Preview with smoo plan preview --open 05:00,10:00,15:00,20:00 or select the default with smoo profile use standard-day")); return
+            }
             for p in profiles { describe(p, active: p.id == activeID).forEach { print($0) } }
         case "recommend":
             let options = try HabitOptions.parse(&args, recommend: true)
@@ -513,6 +523,9 @@ enum Commands {
             let expect = try args.option("--expect-revision").map { s -> Int in
                 guard let n = Int(s) else { throw CLIError(exit: .usage, code: "usage.revision", message: "--expect-revision 需要整数") }
                 return n
+            }
+            if let mode = try args.option("--mode") {
+                return try openingMode(mode, args: &args, store: store, expect: expect, apply: sub == "apply", json: json)
             }
             let blocksArg = try args.option("--blocks")
             let openArg = try args.option("--open")
@@ -810,6 +823,7 @@ enum Commands {
             let on = config.automation.backgroundRequests
             if json {
                 Output.json(["backgroundRequests": on, "paused": config.paused, "strategy": config.strategy?.id as Any,
+                             "opening": Output.encodable(config.opening), "revision": config.revision,
                              "lastAnchor": store.loadAnchorLedger().last.map { Output.encodable($0) } as Any])
                 return
             }
@@ -835,16 +849,18 @@ enum Commands {
                 return
             }
             if on {
-                print(tr("已开启自动开窗（修订号 \(updated.revision)）。菜单栏 App 运行、Mac 醒着且两次读数确认空闲时才会开窗；睡眠中错过的不补发。",
-                         "Automatic opening is on (revision \(updated.revision)). It requires a running menu-bar app, an awake Mac and two reads confirming idle; openings missed during sleep are not sent late."))
-                print(tr("默认发一条极小的 \"Reply with OK.\"，消耗少量额度。若继续总开关及该开窗时点的标记均开启，符合条件的原对话会改收继续指令，可能修改项目并消耗额度。仅刷新不会发送。",
-                         "The default is a tiny \"Reply with OK.\" that uses a little quota. With auto-continue on and this opening marked, eligible conversations receive continuation instructions instead, which may change projects and use quota. A refresh alone sends nothing."))
+                print(tr("已启用后台开窗（修订号 \(updated.revision)）", "Background opening enabled (revision \(updated.revision))"))
+                print(openingSummary(updated))
+                print(tr("App 运行、Mac 醒着且两次读数确认空闲时才会开窗。普通开窗请求消耗少量额度；授权范围内的续跑还可能修改原项目。",
+                         "Requires the app to be running, the Mac awake and two reads confirming idle. Opening uses a little quota. Authorized continuations may also modify projects."))
                 print(tr("结果不明时不补发。可用 smoo automation off 或 smoo pause 停止新的后台动作。", "Nothing is re-sent if the outcome is unclear. Use smoo automation off or smoo pause to stop new background actions."))
                 if adoptedDefault { print(tr("已同时采用默认策略（targets）：按方案的开窗时刻执行。", "Also selected the default strategy (targets): follow the plan’s opening times.")) }
                 else if let id = updated.strategy?.id, !StrategyRegistry.backgroundIDs.contains(id) {
                     print(tr("注意：后台自动开窗只支持目标刷新时刻策略（targets / targets-strict）；当前是 \(id)，不会发送。", "Note: background opening supports only targets / targets-strict; \(id) is selected, so nothing is sent."))
                 }
-                if updated.activeProfile?.openingTimes.isEmpty ?? true { print(tr("提示：当前方案还没有开窗时刻，不会自动开窗（smoo plan preview --open 05:00,10:00,15:00,20:00）", "Note: no opening times are set, so nothing opens automatically (smoo plan preview --open 05:00,10:00,15:00,20:00)")) }
+                if updated.opening.mode == .scheduled && (updated.activeProfile?.openingTimes.isEmpty ?? true) {
+                    print(tr("提示：当前方案还没有开窗时刻，不会自动开窗（smoo plan preview --open 05:00,10:00,15:00,20:00）", "Note: no opening times are set, so nothing opens automatically (smoo plan preview --open 05:00,10:00,15:00,20:00)"))
+                }
                 print(tr("规则：按这台 Mac 上的计划，使用 Codex 当前登录的个人 Plus 账号；切换到另一个符合条件的个人账号后计划仍生效。", "Rule: follows this Mac's plan with the personal Plus account Codex is currently signed in to; switching to another eligible personal account keeps the plan."))
             } else {
                 print(tr("已关闭自动开窗（修订号 \(updated.revision)）：不会再触发计划开窗或继续；已开始的任务请在原对话里停止", "Automatic opening off (revision \(updated.revision)): no new scheduled openings or continuations; stop running tasks in their conversations"))
@@ -1009,16 +1025,17 @@ enum Commands {
             let config = try store.load(), ledger = store.loadContinuationLedger()
             let c = config.automation, marks = config.activeProfile?.continueAt.map(\.description) ?? []
             if json {
-                Output.json(["autoContinue": c.autoContinue, "hours": c.autoContinueHours,
+                Output.json(["autoContinue": c.autoContinue, "hours": c.autoContinueHours, "opening": Output.encodable(config.opening),
                              "backgroundRequests": c.backgroundRequests, "continueAt": marks,
                              "lastRun": ledger.lastRun.map { Output.encodable($0) } as Any,
                              "records": ledger.records.suffix(20).map { ["status": $0.status.rawValue, "startedAt": $0.startedAt,
                                                                         "recoveredAt": $0.recoveredAt] as [String: Any] }])
                 return
             }
-            print(tr("开窗时继续（总开关）：", "Continue at marked openings (master switch): ") + (c.autoContinue ? tr("已开启", "on") : tr("未开启", "off"))
-                  + tr("（回查 \(c.autoContinueHours) 小时）", " (look back \(c.autoContinueHours) h)"))
-            print(tr("当前方案标记：", "Marked openings in the current plan: ") + (marks.isEmpty ? tr("无，不会续跑", "none; no continuation") : marks.joined(separator: ", ")))
+            print(openingSummary(config) + tr("（回查 \(c.autoContinueHours) 小时）", " (look back \(c.autoContinueHours) h)"))
+            if config.opening.mode == .scheduled && !config.opening.everyScheduled {
+                print(tr("当前方案标记：", "Marked openings in the current plan: ") + (marks.isEmpty ? tr("无，不会续跑", "none; no continuation") : marks.joined(separator: ", ")))
+            }
             if !c.openingAccepted { print(tr("后台开窗未授权，不会续跑", "Background opening is not authorized; no continuation")) }
             if let r = ledger.lastRun {
                 print(tr("上次检查：", "Last check: ") + tr("开始 \(r.started) 条，跳过 \(r.skipped.count) 条", "started \(r.started), skipped \(r.skipped.count)")
@@ -1034,16 +1051,21 @@ enum Commands {
             try args.ensureEmpty()
             let on = sub == "on"
             let updated = try store.update(by: "cli") {
-                if on && (!$0.automation.autoContinue || $0.automation.autoContinueSince == nil) { $0.automation.autoContinueSince = Date() }
+                if on && (!$0.automation.autoContinue || $0.automation.autoContinueSince == nil) {
+                    $0.automation.autoContinueSince = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.up))
+                }
+                if !on { $0.automation.autoContinueSince = nil }
                 $0.automation.autoContinue = on
                 if let hours { $0.automation.autoContinueHours = hours }
             }
             if json { Output.json(["autoContinue": on, "hours": updated.automation.autoContinueHours, "revision": updated.revision]); return }
             if on {
-                print(tr("已允许开窗时继续。还需开启 smoo automation on，并在当前方案用 --continue-at 标记开窗时刻；单有额度恢复或刷新不会触发。",
-                         "Continuation is allowed at marked openings. Background opening (smoo automation on) and --continue-at marks in the active plan are both required; recovery or refresh alone never triggers it."))
-                print(tr("到点并通过安全检查时，回查 \(updated.automation.autoContinueHours) 小时。因五小时额度中断且符合条件的原对话（同一工作区去重）各收到一条继续指令，代替极小的开窗请求：",
-                         "When a marked opening is due and checks pass, look back \(updated.automation.autoContinueHours) h. Eligible conversations interrupted by the 5-hour limit (one per workspace) each receive a continuation instead of the tiny opening request:"))
+                print(openingSummary(updated))
+                if updated.opening.mode == .scheduled && !updated.opening.everyScheduled {
+                    print(tr("仅在 --continue-at 标记的开窗时刻续跑。", "Only openings marked with --continue-at can resume work."))
+                }
+                print(tr("后台已启用且符合开窗条件时，回查 \(updated.automation.autoContinueHours) 小时。因五小时额度中断且符合条件的原对话（同一工作区去重）各收到一条继续指令，代替极小的开窗请求：",
+                         "With background opening enabled, eligible openings look back \(updated.automation.autoContinueHours) h. Conversations interrupted by the 5-hour limit (one per workspace) can receive a continuation instead of the tiny opening request:"))
                 print("  " + ContinuationPlanner.message)
                 print(tr("没有符合条件的对话时只开窗；续跑已尝试则不补发小请求。可能修改原项目并消耗额度。关闭继续：smoo continue off。", "With no eligible conversation, only open the window. After a continuation attempt, do not send an extra tiny request. Continuing may change projects and use quota. Turn off with smoo continue off."))
             } else {

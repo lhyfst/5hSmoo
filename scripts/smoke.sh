@@ -47,6 +47,31 @@ def run_json(argv, code=0, env=None):
 
 def cli(*args, **kwargs): return run_json([smoo, *args], **kwargs)
 
+mhome = Path(os.environ['QWS_HOME']).parent / 'opening-mode'
+menv = dict(os.environ, QWS_HOME=str(mhome))
+mode = ['--mode', 'automatic', '--continuation', 'on', '--hours', '22:00-06:00']
+preview = cli('plan', 'preview', *mode, env=menv)
+assert preview['opening']['restricted'] and not preview['applied'] and not preview['backgroundRequests']
+cli('plan', 'apply', *mode, '--expect-revision', '0', code=2, env=menv)
+cli('plan', 'apply', *mode, '--confirm', code=2, env=menv)
+cli('plan', 'preview', *mode[:-1], '22:00-22:00', code=2, env=menv)
+assert not (mhome / 'config.json').exists()
+command = shlex.split(preview['applyCommand'])
+assert command[:3] == ['smoo', 'plan', 'apply']
+saved = run_json(command, env=menv)
+assert saved['opening'] == preview['opening'] and saved['revision'] == 1 and saved['autoContinueOn']
+run_json(command, code=3, env=menv)
+assert cli('plan', 'show', env=menv)['profiles'] == []
+assert cli('status', '--offline', env=menv)['opening']['mode'] == 'automatic'
+cli('plan', 'apply', '--open', '05:00,20:00', '--continue-at', '20:00', env=menv)
+before_mode = cli('plan', 'show', env=menv)
+assert before_mode['opening']['mode'] == 'automatic'
+change = cli('plan', 'preview', '--mode', 'scheduled', '--missed', 'skip', '--resume', 'every', '--continuation', 'off', env=menv)
+assert run_json(shlex.split(change['applyCommand']), env=menv)['opening']['missed'] == 'skip'
+after_mode = cli('plan', 'show', env=menv)
+assert not after_mode['autoContinueOn'] and after_mode['profiles'] == before_mode['profiles']
+assert not (mhome / 'anchors.json').exists()
+
 def apply_command(preview):
     argv = shlex.split(preview['applyCommand'])
     assert argv[:3] == ['smoo', 'plan', 'apply'] and '--continue-at' in argv
