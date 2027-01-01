@@ -83,9 +83,10 @@ struct StatsView: View {
 
     private var dayChart: some View {
         let now = Date()
-        let u = UsageSeries.day(day, samples: samples, anchors: anchors, now: now, calendar: calendar,
-                                activeWorkBlocks: model.activeProfile?.workBlocks ?? [])
+        let work = model.snapshot?.config.opening.mode == .automatic ? [] : model.activeProfile?.workBlocks ?? []
+        let u = UsageSeries.day(day, samples: samples, anchors: anchors, now: now, calendar: calendar, activeWorkBlocks: work)
         let start = u.dayStart
+        let rates = UsageSeries.dayRates(samples, day: start, calendar: calendar, now: now)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -104,14 +105,24 @@ struct StatsView: View {
                 Text(metric.dayCaption).font(.caption).foregroundStyle(.secondary)
             }
             DayUsageChart(usage: u, start: start, end: end, blocks: u.workBlocks.map { (calendar.date(on: start, at: $0.start), calendar.date(on: start, at: $0.end)) },
-                          calendar: calendar, metric: metric,
-                          intensity: UsageSeries.dayRates(samples, day: start, calendar: calendar, now: now))
+                          calendar: calendar, metric: metric, intensity: rates)
                 .frame(height: 150)
             HStack(spacing: 12) {
-                legend(Palette.refreshSolid, tr("5 小时刷新 · App 开窗", "5-hour refresh · app opened"))
-                legend(Palette.continueMark, tr("周额度刷新", "Weekly quota refresh"))
-                legend(Palette.workFill, u.usesCurrentWorkBlocksForPastDay ? tr("工作时间（当前方案）", "Work time (current plan)") : tr("工作时间", "Work time"))
-                if u.points.contains(where: \.limited) { legend(.secondary, tr("受限，需求未知", "Limited; demand unknown")) }
+                if !u.workBlocks.isEmpty {
+                    legend(Palette.workFill, u.usesCurrentWorkBlocksForPastDay ? tr("工作时间（当前方案）", "Work time (current plan)") : tr("工作时间", "Work time"))
+                }
+                if !u.refreshes.isEmpty {
+                    HStack(spacing: 4) {
+                        Path { $0.move(to: CGPoint(x: 0, y: 4)); $0.addLine(to: CGPoint(x: 14, y: 4)) }
+                            .stroke(Palette.refreshSolid, style: StrokeStyle(lineWidth: 1, dash: [3, 2])).frame(width: 14, height: 8)
+                        Text(tr("5 小时刷新", "5-hour reset"))
+                    }
+                }
+                if !u.appAnchors.isEmpty { Label(tr("App 开窗", "App opened"), systemImage: "triangle.fill").foregroundStyle(Palette.refreshSolid) }
+                if !u.weeklyRecoveries.isEmpty { legend(Palette.continueMark, tr("周刷新", "Weekly reset")) }
+                if rates.contains(where: \.limited) {
+                    HStack(spacing: 4) { LimitHatch().frame(width: 14, height: 9); Text(tr("受限", "Limited")) }
+                }
             }
             .font(.caption2).foregroundStyle(.secondary)
             ForEach(u.weeklyRecoveries, id: \.time) { recovery in
@@ -298,6 +309,8 @@ extension QuotaMetric {
         }
     }
 
+    var chartStroke: StrokeStyle { StrokeStyle(lineWidth: 1.5, lineJoin: .round) }
+
     func axisValue(_ v: Double) -> String { self == .intensity ? String(format: "%g", v) : "\(Int(v.rounded()))%" }
     func displayValue(_ v: Double) -> String {
         self == .intensity ? String(format: tr("%.2f 窗/小时", "%.2f windows/h"), v) : String(format: "%g%%", (v * 10).rounded() / 10)
@@ -318,6 +331,46 @@ struct QuotaMetricPicker: View {
         }
         .pickerStyle(.segmented).labelsHidden().fixedSize()
         .help(tr("三项指标来自同一份本地额度记录，切换无需重新采样。", "All three metrics use the same local quota history; switching requires no new readings."))
+    }
+}
+
+private struct LimitHatch: View {
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.gray.opacity(0.12)))
+            var lines = Path()
+            for x in stride(from: -size.height, to: size.width, by: 6) {
+                lines.move(to: CGPoint(x: x, y: size.height))
+                lines.addLine(to: CGPoint(x: x + size.height, y: 0))
+            }
+            context.stroke(lines, with: .color(.gray.opacity(0.38)), lineWidth: 0.8)
+        }
+    }
+}
+
+extension View {
+    /// One continuous pattern behind the marks, clipped to actual observations (dates or clock hours).
+    func quotaLimitBands<X: Plottable & Comparable>(_ ranges: [Range<X>]) -> some View {
+        chartBackground { proxy in
+            if !ranges.isEmpty {
+                GeometryReader { geo in
+                    let plot = geo[proxy.plotAreaFrame]
+                    LimitHatch()
+                        .frame(width: plot.width, height: plot.height)
+                        .mask {
+                            Path { path in
+                                for range in ranges {
+                                    guard let x = proxy.position(forX: range.lowerBound),
+                                          let end = proxy.position(forX: range.upperBound) else { continue }
+                                    path.addRect(CGRect(x: min(x, end), y: 0, width: abs(end - x), height: plot.height))
+                                }
+                            }
+                        }
+                        .offset(x: plot.minX, y: plot.minY)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
     }
 }
 
@@ -347,18 +400,27 @@ struct DayUsageChart: View {
     private struct Selection { var time: Date; var value: Double?; var text: String }
     private func selection(at h: Date) -> Selection? {
         guard h >= start, h < end else { return nil }
+        let slot = intensity.last { $0.start <= h }
+        let span = slot?.spans.first { $0.start <= h && h < $0.end }
+        let nearest = usage.points.min { abs($0.time.timeIntervalSince(h)) < abs($1.time.timeIntervalSince(h)) }
+        let nearby = nearest.flatMap { abs($0.time.timeIntervalSince(h)) <= 120 ? $0 : nil }
         if metric == .intensity {
-            guard let s = intensity.last(where: { $0.start <= h }), let span = s.spans.last(where: { $0.start <= h && h <= $0.end }) else { return nil }
-            let range = "\(hhmm(s.start))–\(hhmm(s.start.addingTimeInterval(1800)))"
-            let rate = span.limited ? nil : s.windowsPerHour
-            return Selection(time: h, value: rate, text: range + (rate.map { " · " + metric.displayValue($0) } ?? "") + (span.limited ? " · " + limitedText : ""))
+            if let slot, let span, !span.limited, let rate = slot.windowsPerHour {
+                let range = "\(hhmm(slot.start))–\(hhmm(slot.start.addingTimeInterval(1800)))"
+                return Selection(time: span.midpoint, value: rate, text: range + " · " + metric.displayValue(rate))
+            }
+            guard span?.limited == true || nearby?.limited == true else { return nil }
+            let time = span == nil ? nearby?.time ?? h : h
+            return Selection(time: time, value: nil, text: "\(hhmm(time)) · \(limitedText)")
         }
-        // Snap close to real samples for isolated points. Otherwise use the step value only between connected observations.
+        // Snap close to real samples without snapping out of (or into) a limited span.
         let p: UsagePoint
-        if let nearest = usage.points.min(by: { abs($0.time.timeIntervalSince(h)) < abs($1.time.timeIntervalSince(h)) }), abs(nearest.time.timeIntervalSince(h)) <= 120 {
-            p = nearest
+        if let nearby, span == nil || nearby.limited == span?.limited {
+            p = nearby
         } else if let before = usage.points.last(where: { $0.time <= h }), let after = usage.points.first(where: { $0.time > h }), before.segment == after.segment {
             p = before
+        } else if span?.limited == true {
+            return Selection(time: h, value: nil, text: "\(hhmm(h)) · \(limitedText)")
         } else { return nil }
         return Selection(time: p.time, value: level(p), text: "\(hhmm(p.time)) · \(metric.label) \(metric.displayValue(level(p)))" + (p.limited ? " · " + limitedText : ""))
     }
@@ -372,6 +434,7 @@ struct DayUsageChart: View {
             weeklyRecoveryMarks
             hoverMarks
         }
+        .quotaLimitBands(intensity.flatMap(\.spans).filter(\.limited).map { $0.start..<$0.end })
         .chartOverlay { proxy in
             GeometryReader { geo in
                 Rectangle().fill(Color.clear).contentShape(Rectangle())
@@ -449,20 +512,10 @@ struct DayUsageChart: View {
     }
 
     @ChartContentBuilder private var intensityMarks: some ChartContent {
-        ForEach(Array(intensity.enumerated()), id: \.offset) { i, s in
-            ForEach(s.spans, id: \.start) { span in
-                if span.limited {
-                    RuleMark(xStart: .value("", span.start), xEnd: .value("", span.end), y: .value("", yMax * 0.025))
-                        .lineStyle(StrokeStyle(lineWidth: 3, dash: [2, 2])).foregroundStyle(.secondary)
-                        .accessibilityLabel(limitedText)
-                } else if let v = s.windowsPerHour {
-                    RuleMark(xStart: .value("", span.start), xEnd: .value("", span.end), y: .value("", v))
-                        .lineStyle(StrokeStyle(lineWidth: 2)).foregroundStyle(metric.color)
-                }
-            }
-            if i > 0, s.joinsPrevious, let a = s.spans.first?.start, let v = s.windowsPerHour, let prior = intensity[i - 1].windowsPerHour {
-                RuleMark(x: .value("", a), yStart: .value("", prior), yEnd: .value("", v))
-                    .lineStyle(StrokeStyle(lineWidth: 2)).foregroundStyle(metric.color)
+        ForEach(Array(UsageSeries.dayRateRuns(intensity).enumerated()), id: \.offset) { index, run in
+            ForEach(run, id: \.time) { p in
+                LineMark(x: .value("", p.time), y: .value(metric.label, p.rate), series: .value("", index))
+                    .interpolationMethod(.monotone).lineStyle(metric.chartStroke).foregroundStyle(metric.color)
             }
         }
     }
@@ -490,12 +543,17 @@ struct DayUsageChart: View {
     }
 
     @ChartContentBuilder private var usageMarks: some ChartContent {
-        ForEach(Array(usage.points.enumerated()), id: \.offset) { _, p in
-            LineMark(x: .value("", p.time), y: .value(metric.label, level(p)), series: .value("", p.segment))
-                .interpolationMethod(.stepEnd).foregroundStyle(metric.color)
-            PointMark(x: .value("", p.time), y: .value(metric.label, level(p)))
-                .symbolSize(p.limited ? 24 : 9).foregroundStyle(p.limited ? Color.secondary : metric.color)
-                .accessibilityLabel(p.limited ? limitedText : metric.label)
+        ForEach(Array(usage.points.enumerated()), id: \.offset) { i, p in
+            if (i == 0 || usage.points[i - 1].segment != p.segment) &&
+                (i + 1 == usage.points.count || usage.points[i + 1].segment != p.segment) {
+                PointMark(x: .value("", p.time), y: .value(metric.label, level(p)))
+                    .symbolSize(10).foregroundStyle(metric.color)
+                    .accessibilityLabel(p.limited ? limitedText : metric.label)
+            } else {
+                LineMark(x: .value("", p.time), y: .value(metric.label, level(p)), series: .value("", p.segment))
+                    .interpolationMethod(.stepEnd).lineStyle(metric.chartStroke).foregroundStyle(metric.color)
+                    .accessibilityLabel(p.limited ? limitedText : metric.label)
+            }
         }
     }
 }

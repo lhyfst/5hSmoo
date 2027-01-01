@@ -156,7 +156,7 @@ public enum UsageSeries {
 
 /// How fast the 5-hour quota was used in one slot of the day. Unit: windows per hour (1.0 = at this pace one full
 /// 5-hour window is gone in an hour). `observed` = fraction of the slot covered by readings; `limited` = fraction
-/// spent with the window used up (demand there is unknown: you wanted to work but could not).
+/// of that observed time spent limited. Only unrestricted intervals contribute to the rate.
 public struct IntensitySlot: Codable, Equatable, Sendable {
     public var minuteOfDay: Int
     public var windowsPerHour: Double
@@ -181,6 +181,7 @@ public struct DayIntensitySlot: Sendable {
     public var start: Date
     public struct Span: Sendable {
         public var start: Date; public var end: Date; public var limited: Bool
+        public var midpoint: Date { start.addingTimeInterval(end.timeIntervalSince(start) / 2) }
     }
     public var spans: [Span]
     public var windowsPerHour: Double?
@@ -196,6 +197,9 @@ public struct IntensityProfile: Codable, Equatable, Sendable {
     public var daysWithData: Int
     /// Mean over observed time only (a slot nobody observed is unknown, not zero).
     public var slots: [IntensitySlot]
+    /// Exact local-clock coverage for wholly limited slots; mixed slots report a fraction instead.
+    public var limitedHours: [Range<Double>] = []
+
     /// Do not draw a line across clock hours with no usable observations.
     public func runs(for metric: QuotaMetric) -> [[IntensitySlot]] {
         var runs: [[IntensitySlot]] = [], previous: Int?
@@ -226,7 +230,7 @@ extension UsageSeries {
         var spans: [DayIntensitySlot.Span] = []
         var firstSegment: Int?, lastSegment: Int?
         var levelJoinsPrevious = false, rateJoinsPrevious = false
-        var rate: Double? { seconds > limitedSeconds ? used / 100 / (seconds / 3600) : nil }
+        var rate: Double? { seconds > limitedSeconds ? used / 100 / ((seconds - limitedSeconds) / 3600) : nil }
     }
 
     /// Attribute only brackets inside one window with continuous readings. Levels are the observed step
@@ -254,10 +258,10 @@ extension UsageSeries {
                 let next = min(end, from.addingTimeInterval(Double(i + 1) * width))
                 let piece = next.timeIntervalSince(t)
                 out[i].observe(segment: a.segment)
-                out[i].used += inc * piece / span
+                if a.limited { out[i].limitedSeconds += piece }
+                else { out[i].used += inc * piece / span }
                 out[i].levelSeconds += a.used * piece
                 out[i].seconds += piece
-                if a.limited { out[i].limitedSeconds += piece }
                 if out[i].spans.isEmpty { out[i].firstSegment = a.segment }
                 if let j = out[i].spans.indices.last, out[i].spans[j].end == t,
                    out[i].lastSegment == a.segment, out[i].spans[j].limited == a.limited {
@@ -287,6 +291,7 @@ extension UsageSeries {
         let today = calendar.startOfDay(for: now)
         let perDay = 1440 / slotMinutes
         var totals = Array(repeating: Bucket(), count: perDay), withData = 0
+        var coverage = Array(repeating: [Range<Double>](), count: perDay)
         let account = points(accountSamples(samples.filter { $0.reading.readAt <= now }))
         for back in 0..<days {
             guard let d = calendar.date(byAdding: .day, value: -back, to: today),
@@ -303,6 +308,12 @@ extension UsageSeries {
                 totals[k].used += v.used; totals[k].seconds += v.seconds; totals[k].limitedSeconds += v.limitedSeconds
                 totals[k].levelSeconds += v.levelSeconds
                 totals[k].hadLimitedReading = totals[k].hadLimitedReading || v.hadLimitedReading || v.limitedSeconds > 0
+                for span in v.spans where span.limited {
+                    let base = Double(minute * 60)
+                    let start = (base + span.start.timeIntervalSince(time)) / 3600
+                    let end = (base + span.end.timeIntervalSince(time)) / 3600
+                    coverage[k].append(start..<end)
+                }
                 if v.readingCount > 0 { // If no duration is covered, weight observed days equally, not polling frequency.
                     totals[k].readingsSum += v.readingsSum / Double(v.readingCount); totals[k].readingCount += 1
                 }
@@ -321,7 +332,15 @@ extension UsageSeries {
                                  meanUsedPercent: mean, hadLimitedReading: v.hadLimitedReading,
                                  levelJoinsPrevious: v.levelJoinsPrevious, rateJoinsPrevious: v.rateJoinsPrevious)
         }
-        return IntensityProfile(days: days, slotMinutes: slotMinutes, daysWithData: withData, slots: slots)
+        var limitedHours: [Range<Double>] = []
+        for i in slots.indices where slots[i].limited == 1 {
+            for span in coverage[i].sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                if let last = limitedHours.last, last.upperBound >= span.lowerBound {
+                    limitedHours[limitedHours.count - 1] = last.lowerBound..<max(last.upperBound, span.upperBound)
+                } else { limitedHours.append(span) }
+            }
+        }
+        return IntensityProfile(days: days, slotMinutes: slotMinutes, daysWithData: withData, slots: slots, limitedHours: limitedHours)
     }
 
     /// One day's actual covered spans per slot. Fully limited time is not an observed zero demand.
@@ -337,6 +356,23 @@ extension UsageSeries {
                              spans: v.spans, windowsPerHour: v.rate,
                              limited: v.limitedSeconds > 0, joinsPrevious: v.rateJoinsPrevious)
         }
+    }
+
+    /// Curve knots sit at the centers of usable spans. Extend only to the observed ends of each run;
+    /// a limit, reset or missing observation can split a single half-hour into several runs.
+    public static func dayRateRuns(_ slots: [DayIntensitySlot]) -> [[(time: Date, rate: Double)]] {
+        var runs: [[(time: Date, rate: Double)]] = []
+        for (i, slot) in slots.enumerated() {
+            guard let rate = slot.windowsPerHour else { continue }
+            for (j, span) in slot.spans.enumerated() where !span.limited {
+                if j > 0 || !slot.joinsPrevious || runs.isEmpty { runs.append([(span.start, rate)]) }
+                runs[runs.count - 1].append((span.midpoint, rate))
+                if j + 1 < slot.spans.count || i + 1 == slots.count || !slots[i + 1].joinsPrevious {
+                    runs[runs.count - 1].append((span.end, rate))
+                }
+            }
+        }
+        return runs
     }
 
     public static func dayIntensity(_ samples: [HistorySample], day: Date, calendar: Calendar, now: Date,

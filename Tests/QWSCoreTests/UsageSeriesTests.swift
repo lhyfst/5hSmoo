@@ -272,6 +272,8 @@ extension UsageSeriesTests {
         let p = UsageSeries.intensity(reads, days: 7, now: d(10), calendar: cal)
         XCTAssertEqual(p.slots[18].meanUsedPercent, 75); XCTAssertEqual(p.slots[19].meanUsedPercent, 15)
         for metric in QuotaMetric.allCases { XCTAssertEqual(p.runs(for: metric).map(\.count), [1, 1]) }
+        let runs = UsageSeries.dayRateRuns(UsageSeries.dayRates(reads, day: d(9), calendar: cal, now: d(10)))
+        XCTAssertEqual(runs.map { $0.map(\.time) }, [[d(9, 10), d(9, 15), d(9, 20)], [d(9, 31), d(9, 36), d(9, 41)]])
         // Old window's last sample exactly on a slot edge must not anchor a line to the next window's mean.
         let edge = [s(d(9, 10), 75, d(9, 32)), s(d(9, 30), 75, d(9, 32)),
                     s(d(9, 35), 5, d(14, 33)), s(d(9, 45), 5, d(14, 33))]
@@ -314,6 +316,50 @@ extension UsageSeriesTests {
         XCTAssertNil(daily.windowsPerHour); XCTAssertTrue(daily.limited)
         let single = UsageSeries.intensity([reads[0]], days: 7, now: d(10), calendar: cal).slots[18]
         XCTAssertTrue(single.hadLimitedReading); XCTAssertEqual(single.value(for: .used), 20)
+    }
+
+    func testDailyRateCurveStopsAtLimitsAndMissingReadings() throws {
+        let r = d(13)
+        var limited = s(d(9, 10), 20, r); limited.reading.ordinaryUsageAllowed = false
+        var missing = s(d(9, 50), 65, r); missing.reading.short = nil
+        let reads = [s(d(9), 10, r), limited, s(d(9, 20), 50, r), s(d(9, 30), 60, r),
+                     s(d(9, 40), 65, r), missing, s(d(10), 70, r), s(d(10, 10), 75, r)]
+        let rates = UsageSeries.dayRates(reads, day: d(9), calendar: cal, now: d(11))
+        // Exclude both the limited time and the unexplained level jump during it from intensity.
+        XCTAssertEqual(try XCTUnwrap(rates[18].windowsPerHour), 0.6, accuracy: 1e-9)
+        let runs = UsageSeries.dayRateRuns(rates)
+        XCTAssertEqual(runs.map { $0.map(\.time) }, [[d(9), d(9, 5), d(9, 10)],
+                                                  [d(9, 20), d(9, 25), d(9, 35), d(9, 40)],
+                                                  [d(10), d(10, 5), d(10, 10)]])
+        let p = UsageSeries.intensity(reads, days: 1, now: d(11), calendar: cal)
+        XCTAssertEqual(p.slots[18].limited, 1.0 / 3, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(p.slots[18].value(for: .intensity)), 0.6, accuracy: 1e-9)
+        XCTAssertTrue(p.limitedHours.isEmpty)
+    }
+
+    func testAverageBandsKeepHolesAndDoNotExpandIsolatedLimitedReadings() {
+        let r = d(13)
+        var missing = s(d(9, 10), 100, r); missing.reading.short = nil
+        let reads = [s(d(9), 100, r), s(d(9, 6), 100, r), missing, s(d(9, 15), 100, r),
+                     s(d(9, 30), 100, r), s(d(9, 45), 100, r), s(d(11), 100, r)]
+        let p = UsageSeries.intensity(reads, days: 7, now: d(12), calendar: cal)
+        XCTAssertEqual(p.limitedHours, [9.0..<9.1, 9.25..<9.75])
+        XCTAssertTrue(p.slots[22].hadLimitedReading)
+        XCTAssertTrue(p.observedRuns.isEmpty)
+        XCTAssertTrue(UsageSeries.dayRateRuns(UsageSeries.dayRates(reads, day: d(9), calendar: cal, now: d(12))).isEmpty)
+    }
+
+    func testPartialDaysLimitedShowFractionNotFullSlotHatch() throws {
+        let r = d(13), next = d(13, day: 24)
+        let reads = [s(d(9), 100, r), s(d(9, 20), 100, r),
+                     s(d(9, day: 24), 20, next), s(d(9, 10, day: 24), 30, next)]
+        let p = UsageSeries.intensity(reads, days: 7, now: d(10, day: 24), calendar: cal)
+        let slot = p.slots[18]
+        XCTAssertEqual(slot.observed, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(slot.limited, 2.0 / 3, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(slot.value(for: .intensity)), 0.6, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(slot.value(for: .used)), 220.0 / 3, accuracy: 1e-9)
+        XCTAssertTrue(p.limitedHours.isEmpty)
     }
 
     func testIntensityMarksLimitedTime() {
