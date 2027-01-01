@@ -59,8 +59,8 @@ public enum StatusService {
                                                               count: confirm ? 2 : 1, interval: 25)
                 for s in series {
                     state.record(s.reading)
-                    try? store.appendHistory(HistorySample(reading: s.reading, strategy: config.strategy?.id, paused: config.paused,
-                                                       workBlocks: config.activeProfile?.workBlocks))
+                    try? store.appendHistory(HistorySample(reading: s.reading, strategy: config.effectiveStrategy?.id, paused: config.paused,
+                                                       workBlocks: config.opening.mode == .automatic ? [] : config.activeProfile?.workBlocks))
                 }
                 latest = series.last?.reading
                 account = series.last?.account
@@ -92,7 +92,7 @@ public enum StatusService {
         } else {
             window = .unknown(at: now, evidence: readError == nil ? "unknown.no_reading" : "unknown.read_failed")
         }
-        let strategy = try? config.strategy.map { try StrategyRegistry.make($0.id, $0.parameters) }
+        let strategy = config.effectiveStrategy
         let ledgerCorrupt = (try? store.loadAnchorLedgerChecked()) == nil
         let ledger = store.loadAnchorLedger().attempts
         // Records of the account currently signed in (A's targets neither block nor stand in for B's).
@@ -105,7 +105,8 @@ public enum StatusService {
                                             minWeeklyRemaining: config.safety.minWeeklyRemainingPercent)
             .filter { !$0.ok && ["pool", "short_window", "window_state", "weekly_invalid"].contains($0.id) }
             .map(\.message)
-        var input = EngineInput(now: now, plan: config.plan, strategy: strategy ?? nil, paused: config.isPaused(at: now),
+        let plan = config.opening.mode == .automatic ? Plan() : config.plan
+        var input = EngineInput(now: now, plan: plan, strategy: strategy, paused: config.isPaused(at: now),
                                 window: window, weeklyUsedPercent: latest?.weekly?.usedPercent,
                                 ordinaryUsageAllowed: latest?.ordinaryUsageAllowed, safety: config.safety,
                                 handledTargets: handled, evidenceFailures: evidence, justWoke: state.justWoke(at: now))
@@ -118,13 +119,13 @@ public enum StatusService {
             action = .wait(until: nil, plannedAnchor: nil, blocked)
         }
         let dayStart = calendar.startOfDay(for: now)
-        let today = config.plan.blocks(from: dayStart, to: dayStart.addingTimeInterval(86_400), calendar: calendar)
+        let today = plan.blocks(from: dayStart, to: dayStart.addingTimeInterval(86_400), calendar: calendar)
         var forecast: [ForecastEntry] = []
         if window.phase == .active || window.phase == .unanchored {
             // Forecast app actions only when rule and eligibility pass (a reading slightly older than "fresh" still
             // shows the plan as an estimate; unknown, contradictory or long-stale readings show none).
             let appActs = executability.eligible && block == nil
-            forecast = Forecaster.forecast(plan: config.plan, strategy: appActs ? (strategy ?? nil) : nil, window: window,
+            forecast = Forecaster.forecast(plan: plan, strategy: appActs ? strategy : nil, window: window,
                                            now: now, safety: config.safety, handledTargets: handled)
         }
         return StatusSnapshot(now: now, config: config, source: source, reading: latest, account: account, readError: readError,

@@ -1,6 +1,6 @@
 import Foundation
 
-/// At an explicitly marked scheduled opening, a verified recovery may qualify interrupted conversations
+/// At an authorized opening, a verified recovery may qualify interrupted conversations
 /// for one continuation each instead of a tiny request. A recovery alone never triggers a send.
 
 /// What the app knows about one conversation, without its content.
@@ -42,6 +42,11 @@ public struct RecoveryEvent: Equatable, Sendable {
     /// Compare every sample against one endpoint; pairwise chaining would widen the band.
     static func resetBand(endingAt end: Date) -> ClosedRange<Date> {
         end.addingTimeInterval(-resetTolerance)...end
+    }
+
+    /// Also checked at dispatch: listing threads and rechecking the original turn can take time.
+    public func isRecent(at time: Date) -> Bool {
+        time >= exhaustedWindowReset && time.timeIntervalSince(recoveredAt) <= 12 * 3600
     }
 
     /// Earliest reported end in this window. Jitter must not extend consent, age or interruption cutoffs.
@@ -316,9 +321,9 @@ public enum ContinuationPlanner {
         let resets = evidence.lazy.filter { $0.accountTag == tag && $0.seenAt <= current.readAt }.map(\.windowReset)
         guard let latest = resets.max(), latest <= current.readAt else { return nil }
         let band = RecoveryEvent.resetBand(endingAt: latest)
-        guard let earliest = resets.filter(band.contains).min(),
-              current.readAt.timeIntervalSince(earliest) <= 12 * 3600 else { return nil }
-        return RecoveryEvent(recoveredAt: earliest, exhaustedWindowReset: latest, accountTag: tag)
+        guard let earliest = resets.filter(band.contains).min() else { return nil }
+        let recovery = RecoveryEvent(recoveredAt: earliest, exhaustedWindowReset: latest, accountTag: tag)
+        return recovery.isRecent(at: current.readAt) ? recovery : nil
     }
 }
 

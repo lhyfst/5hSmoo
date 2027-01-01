@@ -51,6 +51,39 @@ final class AnchorPolicyTests: XCTestCase {
         XCTAssertNil(AnchorPolicy.blockReason(AnchorLedger(attempts: [refused]), now: t0, windowLength: window))
     }
 
+    func testAutomaticClaimNeedsAnInterveningRealResetNotElapsedTime() {
+        var claim = AnchorAttempt(trigger: .scheduled, reasonCode: "automatic.open", startedAt: t0, accountTag: "a")
+        let first = t0.addingTimeInterval(2 * window)
+        func blocked(_ history: [HistorySample] = [], automatic: Bool = true, account: String = "a") -> Bool {
+            AnchorPolicy.idleBlockReason(.init(attempts: [claim]), accountTag: account, automatic: automatic,
+                                         firstReadAt: first, history: history) != nil
+        }
+        for status in [AnchorStatus.sending, .abandoned, .unverified, .notCounted] {
+            claim.status = status
+            XCTAssertTrue(blocked())
+            XCTAssertTrue(blocked(automatic: false), "changing mode does not create a new idle period")
+            XCTAssertFalse(blocked(account: "b"))
+        }
+        var sample = HistorySample(reading: QuotaReading(readAt: first.addingTimeInterval(-window),
+            short: WindowReading(usedPercent: 0, windowMinutes: 300, resetsAt: first), weekly: nil,
+            planType: "plus", accountType: "chatgpt", accountTag: "a", pool: "codex"), strategy: nil, paused: false)
+        XCTAssertTrue(blocked([sample]), "a floating reset passing does not release a claim")
+        sample.reading.short?.usedPercent = 1
+        XCTAssertFalse(blocked([sample]))
+        sample.reading.accountTag = "other"
+        XCTAssertTrue(blocked([sample]))
+        sample.reading.accountTag = "a"
+        sample.reading.pool = "other"
+        XCTAssertTrue(blocked([sample]))
+        sample.reading.pool = "codex"
+        sample.reading.short?.resetsAt = first.addingTimeInterval(1)
+        XCTAssertTrue(blocked([sample]), "both idle reads must follow the reset")
+        claim.status = .failed
+        XCTAssertFalse(blocked())
+        claim.reasonCode = AnchorAttempt.continuationReason
+        XCTAssertTrue(blocked(), "even a refused continuation occupies this opening")
+    }
+
     func testLedgerTrimsAndUpdates() {
         var ledger = AnchorLedger()
         for i in 0..<(AnchorLedger.keep + 5) { ledger.append(attempt(Double(i), .confirmed)) }

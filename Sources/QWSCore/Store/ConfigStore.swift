@@ -75,9 +75,10 @@ public struct TemporaryPause: Codable, Equatable, Sendable {
 
 /// The one configuration file shared by the app and the CLI.
 public struct AppConfig: Codable, Equatable, Sendable {
-    public static let currentSchema = 1
+    public static let currentSchema = 2
 
-    public var schemaVersion: Int = AppConfig.currentSchema
+    public var schemaVersion: Int = 1
+    public var opening = OpeningSettings()
     /// Incremented on every write; writers may require an expected revision to avoid silent overwrites.
     public var revision: Int = 0
     public var plan: Plan = Plan()
@@ -105,7 +106,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var keepAwakeOnAC = false
 
     /// A saved blank profile is an intentional schedule with no targets, not a new installation.
-    public var needsOnboarding: Bool { onboardedAt == nil && profiles.isEmpty && plan.isEmpty }
+    public var needsOnboarding: Bool { !opening.configured && onboardedAt == nil && profiles.isEmpty && plan.isEmpty }
 
     /// Paused indefinitely, or paused for today and still before the end of the pause.
     public func isPaused(at now: Date) -> Bool { paused || (pausedUntil?.isActive(at: now) ?? false) }
@@ -133,6 +134,11 @@ public struct AppConfig: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppConfig()
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? d.schemaVersion
+        if schemaVersion == Self.currentSchema {
+            opening = try c.decode(OpeningSettings.self, forKey: .opening)
+        } else {
+            opening = try c.decodeIfPresent(OpeningSettings.self, forKey: .opening) ?? d.opening
+        }
         revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? d.revision
         plan = try c.decodeIfPresent(Plan.self, forKey: .plan) ?? d.plan
         strategy = try c.decodeIfPresent(StrategySelection.self, forKey: .strategy)
@@ -471,7 +477,7 @@ public final class ConfigStore: @unchecked Sendable {
             guard original.revision < Int.max else { throw StoreError.corrupt(configURL.lastPathComponent) }
             var config = original
             try mutate(&config)
-            let issues = config.plan.validate() + config.profileIssues
+            let issues = config.plan.validate() + config.profileIssues + config.opening.issues
             if !issues.isEmpty && !onlyRestrictsAutomation(config, from: original, now: now) {
                 throw StoreError.invalidPlan(issues)
             }

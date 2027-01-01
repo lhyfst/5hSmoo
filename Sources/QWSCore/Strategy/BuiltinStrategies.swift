@@ -61,6 +61,8 @@ public struct TargetTimesStrategy: SchedulingStrategy {
     public static let onTimeGrace: TimeInterval = 180
     public let id: String
     public var mode: Mode
+    /// Explicit delay uses the plan's deadline, never an extra opening chosen by wake simulation.
+    var boundedDelay = false
 
     public static let descriptor = StrategyDescriptor(
         id: "targets", name: "柔性刷新时刻",
@@ -104,11 +106,14 @@ public struct TargetTimesStrategy: SchedulingStrategy {
         for target in ctx.targets {
             guard target.time > ctx.now, !ctx.isHandled(target.time) else { continue }
             let (lo, hi) = acceptance(for: target)
-            let latestAnchor = hi.addingTimeInterval(-ctx.windowLength)
-            guard latestAnchor >= ctx.now.addingTimeInterval(-30) else { continue }
             let ideal = target.time.addingTimeInterval(-ctx.windowLength)
+            let latestAnchor = hi.addingTimeInterval(-ctx.windowLength)
+            if boundedDelay {
+                let deadline = max(latestAnchor, ideal.addingTimeInterval(Self.onTimeGrace))
+                guard ctx.now <= deadline else { continue }
+            } else if latestAnchor < ctx.now.addingTimeInterval(-30) { continue }
             let label = hhmm(target.time, cal)
-            if ideal.timeIntervalSince(ctx.now) > 30 {
+            if ideal.timeIntervalSince(ctx.now) > (boundedDelay ? 0 : 30) {
                 return .anchorLater(ideal, Reason("targets.anchor_for_target",
                                                   tr("为 \(label) 刷新，在 \(hhmm(ideal, cal)) 开窗", "Opens at \(hhmm(ideal, cal)) for the \(label) refresh"), target: target.time))
             }

@@ -68,6 +68,11 @@ public struct AnchorAttempt: Codable, Equatable, Sendable, Identifiable {
     /// Recorded before dispatch, so even a refusal or restart cannot change this opening's payload.
     public static let continuationReason = "continue.at_opening"
 
+    /// Automatic openings have no calendar target. Keep this distinction even when the payload is a continuation.
+    var automaticOpening: Bool {
+        trigger == .scheduled && targetAt == nil && (reasonCode == "automatic.open" || reasonCode == Self.continuationReason)
+    }
+
     /// A failed continuation consumes this occurrence, not the thread's eligibility at a later mark.
     public var occupiesTarget: Bool {
         if reasonCode == Self.continuationReason { return true }
@@ -149,6 +154,38 @@ public enum AnchorPolicy {
         }
         if ledger.attempts.filter({ now.timeIntervalSince($0.startedAt) < windowLength }).count >= maxAttemptsPerWindowAllAccounts {
             return Reason("executor.global_cap", tr("这台 Mac 最近 5 小时已尝试多次，暂停开窗", "This Mac has made several attempts in the last 5 hours; pausing"))
+        }
+        return nil
+    }
+
+    /// Floating resets are not occurrence IDs. An automatic opening claims the continuous idle period, even
+    /// across restarts or mode changes. Only a real intervening window ending before BOTH idle reads releases it.
+    /// The ordinary rate limits still apply; only a definite ordinary failure gets one retry in that idle period.
+    public static func idleBlockReason(_ ledger: AnchorLedger, accountTag: String, automatic: Bool, firstReadAt: Date,
+                                       history: @autoclosure () -> [HistorySample]) -> Reason? {
+        var failures = 0
+        for attempt in ledger.attempts(for: accountTag).reversed() {
+            if let reset = attempt.resetsAt, attempt.status == .confirmed || attempt.status == .preempted {
+                if reset <= firstReadAt { return nil }
+                return Reason("executor.recently_confirmed", tr("上次开窗尚未刷新", "The last window has not reset yet"))
+            }
+            guard automatic || attempt.automaticOpening else { continue }
+            if attempt.status == .failed && attempt.reasonCode != AnchorAttempt.continuationReason {
+                failures += 1
+                if failures < maxAttemptsPerWindow { continue }
+            }
+            // A later live observation may have confirmed what the immediate read-back could not. Elapsed
+            // time alone is not evidence, nor are another login's readings or the constantly moving idle reset.
+            let active = history().reversed().first { sample in
+                let r = sample.reading
+                guard r.readAt >= attempt.startedAt, r.readAt < firstReadAt, r.accountTag == accountTag,
+                      r.accountType == "chatgpt", r.planType?.lowercased() == "plus", r.pool == nil || r.pool == "codex",
+                      let short = r.short, short.windowMinutes == QuotaEvidence.supportedShortMinutes,
+                      (0...100).contains(short.usedPercent) else { return false }
+                return WindowClassifier.classify(latest: r).phase == .active
+            }
+            if let reset = active?.reading.short?.resetsAt, reset <= firstReadAt { return nil }
+            return Reason("executor.idle_handled", tr("本次空闲已尝试开窗，等待下一次窗口刷新", "This idle period was already served; waiting for the next window reset"))
         }
         return nil
     }

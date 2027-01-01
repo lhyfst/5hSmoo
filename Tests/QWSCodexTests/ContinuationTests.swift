@@ -80,10 +80,10 @@ final class ContinuationTests: XCTestCase {
     }
 
     @discardableResult
-    func dispatch(_ g: FakeGateway, trigger: AnchorTrigger = .scheduled, dryRun: Bool = false) -> AnchorRunResult {
+    func dispatch(_ g: FakeGateway, trigger: AnchorTrigger = .scheduled, dryRun: Bool = false, expectedTarget: Date? = nil) -> AnchorRunResult {
         let w = world!
         return AnchorExecutor(store: store, reader: FakeReader(world: w), sender: sender, continuationGateway: g,
-                              now: { w.now }, sleep: { w.advance($0) }).run(trigger: trigger, dryRun: dryRun)
+                              now: { w.now }, sleep: { w.advance($0) }).run(trigger: trigger, dryRun: dryRun, expectedTarget: expectedTarget)
     }
 
     private func appendExhaustion(seen: Date, reset: Date, weekly: Double = 40) throws {
@@ -93,6 +93,154 @@ final class ContinuationTests: XCTestCase {
             ordinaryUsageAllowed: false, limitReached: true, planType: "plus", accountType: "chatgpt",
             accountTag: "acct", pool: "codex")
         try store.appendHistory(HistorySample(reading: reading, strategy: "targets", paused: false))
+    }
+
+    private func automatic(at time: Date, restricted: Bool = true, enabled: Bool = true) throws -> FakeGateway {
+        world.now = time.addingTimeInterval(-25) // the second confirming read is exactly at the boundary
+        let stopped = time.addingTimeInterval(-7200)
+        let reset = time.addingTimeInterval(-3600)
+        try store.update(by: "test") {
+            $0.profiles = []; $0.activeProfileID = nil; $0.plan = Plan()
+            var options = OpeningSettings()
+            options.mode = .automatic
+            options.restricted = restricted
+            $0.applyOpening(options, continuation: enabled, at: stopped)
+        }
+        try appendExhaustion(seen: stopped, reset: reset)
+        return FakeGateway([interrupted("original", at: stopped)])
+    }
+
+    private func local(_ hour: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 6, hour: hour))!
+    }
+
+    func testAutomaticUsesActualLocalHoursAndIndependentMasterSwitch() throws {
+        for (hour, restricted, enabled, resume) in [(22, true, true, true), (0, true, true, true), (5, true, true, true),
+                                                    (6, true, true, false), (21, true, true, false), (12, false, true, true),
+                                                    (0, false, false, false)] {
+            try setUpWithError()
+            let gateway = try automatic(at: local(hour), restricted: restricted, enabled: enabled)
+            let attempt = try XCTUnwrap(dispatch(gateway).attempt)
+            XCTAssertNil(attempt.targetAt)
+            XCTAssertEqual(attempt.reasonCode, resume ? AnchorAttempt.continuationReason : "automatic.open", "hour \(hour)")
+            XCTAssertEqual(gateway.started.count, resume ? 1 : 0)
+            XCTAssertEqual(sender.sends, resume ? 0 : 1)
+            XCTAssertEqual(store.loadContinuationLedger().lastRun != nil, resume)
+        }
+    }
+
+    func testAutomaticRechecksLocalCutoffAndGrantRightBeforeSending() throws {
+        for scenario in ["cutoff", "switch", "weekly", "paused", "active", "stale"] {
+            try setUpWithError()
+            let gateway = try automatic(at: local(6).addingTimeInterval(-1), restricted: scenario != "stale")
+            var checks = 0
+            gateway.onRecheck = { _ in
+                checks += 1
+                guard checks == 2 else { return }
+                switch scenario {
+                case "cutoff": self.world.advance(1)
+                case "stale": self.world.advance(181)
+                case "switch": _ = try? self.store.update(by: "test") { $0.automation.autoContinue = false }
+                case "paused": _ = try? self.store.update(by: "test") { $0.paused = true }
+                case "weekly": self.world.weeklyUsed = 99
+                default: self.world.anchoredAt = self.world.now; self.world.used = 1
+                }
+            }
+            XCTAssertEqual(dispatch(gateway).attempt?.status, .failed, scenario)
+            XCTAssertEqual(store.loadContinuationLedger().records.first?.note, "cancelled")
+            XCTAssertTrue(gateway.started.isEmpty)
+            XCTAssertEqual(sender.sends, 0)
+        }
+    }
+
+    func testAutomaticNeverContinuesARecoveryFromBeforeConsentOrAnotherAccount() throws {
+        for other in [true, false] {
+            try setUpWithError()
+            let gateway = try automatic(at: local(2))
+            if other { world.tags = Array(repeating: "other", count: 8) }
+            else { try store.update(by: "test") { $0.automation.autoContinueSince = self.local(2).addingTimeInterval(-60) } }
+            XCTAssertEqual(dispatch(gateway).attempt?.reasonCode, "automatic.open")
+            XCTAssertTrue(gateway.started.isEmpty)
+            XCTAssertNil(store.loadContinuationLedger().lastRun)
+            XCTAssertEqual(sender.sends, 1)
+        }
+    }
+
+    func testAutomaticContinuationConsumesIdleAcrossRestartWithoutTinyFallback() throws {
+        for scenario in ["started", "queued", "timeout", "refused"] {
+            try setUpWithError()
+            let gateway = try automatic(at: local(1))
+            gateway.queued = scenario == "queued"
+            if scenario == "timeout" { gateway.startError = AppServerError.timeout("turn/start") }
+            if scenario == "refused" { gateway.startError = AppServerError.rpc(code: "-32600", message: "") }
+            let attempt = try XCTUnwrap(dispatch(gateway).attempt)
+            XCTAssertEqual(attempt.reasonCode, AnchorAttempt.continuationReason)
+            XCTAssertEqual(attempt.status, scenario == "refused" ? .failed : .unverified)
+            store = ConfigStore(directory: dir)
+            world.now = local(8) // outside continuation hours and past the rolling five-hour cap
+            XCTAssertEqual(dispatch(gateway).reason.code, "executor.idle_handled")
+            XCTAssertEqual(store.loadContinuationLedger().records.count, 1)
+            XCTAssertEqual(sender.sends, 0)
+        }
+    }
+
+    func testDelayedContinuationFollowsOriginalMarkOrEveryOnlyWhenAuthorized() throws {
+        for (every, marked, delayed, resume) in [(false, true, true, true), (true, false, true, true),
+                                                 (false, false, true, false), (true, false, false, false)] {
+            try setUpWithError()
+            try store.update(by: "test") {
+                $0.upsertProfile(RefreshProfile(name: "test", refreshTimes: [LocalTime(11)], continueAt: marked ? [LocalTime(6)] : []), activate: true)
+                var options = OpeningSettings()
+                options.everyScheduled = every
+                options.allowDelayedContinuation = delayed
+                $0.applyOpening(options, continuation: true, at: self.at(12))
+            }
+            world.now = at(6, 15, day: 5)
+            let gateway = FakeGateway([interrupted("original", at: at(2, day: 5))])
+            let attempt = try XCTUnwrap(dispatch(gateway).attempt)
+            XCTAssertEqual(attempt.targetAt, at(11, day: 5))
+            XCTAssertEqual(gateway.started.count, resume ? 1 : 0)
+            XCTAssertEqual(sender.sends, resume ? 0 : 1)
+            XCTAssertEqual(attempt.reasonCode, resume ? AnchorAttempt.continuationReason : "targets.anchor_late_within_block")
+        }
+    }
+
+    func testDelayedContinuationCannotOutliveDeadlineOrBackdateConsent() throws {
+        for lateConsent in [true, false] {
+            try setUpWithError()
+            try store.update(by: "test") {
+                var options = OpeningSettings()
+                options.allowDelayedContinuation = true
+                $0.applyOpening(options, continuation: true, at: lateConsent ? self.at(4, day: 5) : self.at(12))
+            }
+            world.now = at(6, 59, day: 5)
+            let gateway = FakeGateway([interrupted("original", at: at(2, day: 5))])
+            gateway.onRecheck = { _ in self.world.advance(40) }
+            dispatch(gateway)
+            XCTAssertEqual(sender.sends, lateConsent ? 1 : 0)
+            XCTAssertTrue(gateway.started.isEmpty)
+            XCTAssertTrue(store.loadContinuationLedger().records.isEmpty)
+        }
+    }
+
+    func testSkipRequiresObservedOccurrenceAndAllowsExactlyThreeMinutesForChecks() throws {
+        try store.update(by: "test") {
+            var options = OpeningSettings()
+            options.everyScheduled = true
+            options.allowDelayedContinuation = true
+            options.missed = .skip
+            $0.applyOpening(options, continuation: true, at: self.at(12))
+            $0.upsertProfile(RefreshProfile(name: "test", refreshTimes: [LocalTime(11)]), activate: true)
+        }
+        let gateway = FakeGateway([interrupted("original", at: at(2, day: 5))])
+        let opening = at(6, day: 5), target = at(11, day: 5)
+        XCTAssertNil(dispatch(gateway).attempt, "no clock observation")
+        world.now = opening.addingTimeInterval(156)
+        XCTAssertNil(dispatch(gateway, expectedTarget: target).attempt, "181 s after opening")
+        world.now = opening.addingTimeInterval(155)
+        XCTAssertEqual(dispatch(gateway, expectedTarget: target).attempt?.reasonCode, AnchorAttempt.continuationReason)
+        XCTAssertEqual(gateway.started.count, 1)
+        XCTAssertEqual(sender.sends, 0)
     }
 
     func testMarkedEveningOpeningContinuesDespiteThreeSecondResetJitter() throws {

@@ -122,20 +122,19 @@ public enum SendGate {
         if ledgerCorrupt {
             return Reason("engine.ledger_corrupt", tr("开窗记录损坏，已停止自动开窗（运行 smoo repair ledger）", "The open-window record is damaged; automatic opening stopped (run smoo repair ledger)"))
         }
-        if !config.plan.validate().isEmpty || !config.profileIssues.isEmpty {
+        if !config.opening.issues.isEmpty || !config.plan.validate().isEmpty || !config.profileIssues.isEmpty {
             return Reason("engine.plan_invalid", tr("方案无效，已停止自动开窗。请检查所有方案。", "Automatic opening stopped: check all plans for invalid settings."))
         }
-        // A plan without any refresh target (a profile with refresh times cleared) never sends. Older per-weekday
-        // plans may derive targets from block midpoints; those count as targets.
+        // Only an explicitly saved automatic mode can act without a timetable.
         let cal = config.plan.calendar()
-        if config.plan.targets(from: now.addingTimeInterval(-86_400), to: now.addingTimeInterval(2 * 86_400), calendar: cal).isEmpty {
+        if config.opening.mode == .scheduled && config.plan.targets(from: now.addingTimeInterval(-86_400), to: now.addingTimeInterval(2 * 86_400), calendar: cal).isEmpty {
             return Reason("engine.no_targets", tr("当前方案没有刷新时刻，不会自动开窗", "The current plan has no refresh times; nothing will be opened automatically"))
         }
         guard let selected = config.strategy else {
             return Reason("engine.observe_only", tr("尚未选择策略：只观察，不发请求", "No strategy selected: observe only, nothing is sent"))
         }
-        if !StrategyRegistry.backgroundIDs.contains(selected.id) {
-            return Reason("engine.strategy_not_allowed", tr("后台自动开窗只支持目标刷新时刻策略（targets / targets-strict）；当前是 \(selected.id)，不会发送", "Background opening supports only the target-time strategies (targets / targets-strict); \(selected.id) is selected, so nothing is sent"))
+        if !StrategyRegistry.backgroundIDs.contains(selected.id) || config.effectiveStrategy == nil {
+            return Reason("engine.strategy_not_allowed", tr("当前策略 \(selected.id) 不能用于后台开窗，请检查开窗设置。", "The selected strategy (\(selected.id)) cannot run in the background. Check the opening settings."))
         }
         return nil
     }
@@ -271,7 +270,8 @@ public enum DecisionEngine {
     /// Right after a wake, when the flexible strategy would skip the missed target: open now only if the rest-of-day
     /// comparison clearly favours it. A host pinned to a specific minute never uses Mac wake replanning.
     static func wakeReplan(_ input: EngineInput, ctx: StrategyContext, strategy: SchedulingStrategy, cal: Calendar) -> EngineAction? {
-        guard input.justWoke, input.requiredTarget == nil, input.window.phase == .unanchored, input.window.confirmed,
+        guard input.justWoke, input.requiredTarget == nil, (strategy as? TargetTimesStrategy)?.boundedDelay != true,
+              input.window.phase == .unanchored, input.window.confirmed,
               let outcome = WakeReplan.evaluate(plan: input.plan, strategy: strategy, now: input.now, windowIdle: true,
                                                 handledTargets: input.handledTargets, calendar: cal, sleep: input.wakeSleep),
               outcome.openNow else { return nil }

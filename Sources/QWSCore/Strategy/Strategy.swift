@@ -48,6 +48,7 @@ public struct StrategyContext: Sendable {
     public let weeklyUsedPercent: Double?
     /// Targets the app already acted on (sent, or outcome unknown). Never served again.
     public let handledTargets: [Date]
+    public let requiredTarget: Date?
 
     public init(now: Date, plan: Plan, calendar: Calendar? = nil, windowMinutes: Int = 300, weeklyUsedPercent: Double? = nil,
                 handledTargets: [Date] = [], requiredTarget: Date? = nil) {
@@ -62,6 +63,7 @@ public struct StrategyContext: Sendable {
         self.targets = requiredTarget.map { due in targets.filter { $0.time == due && $0.explicit } } ?? targets
         self.weeklyUsedPercent = weeklyUsedPercent
         self.handledTargets = handledTargets
+        self.requiredTarget = requiredTarget
     }
 
     public func isHandled(_ target: Date) -> Bool {

@@ -16,21 +16,28 @@ struct ContinuationRunner {
         case attempted(SendResult)       // always consumes this opening, even on explicit refusal
     }
 
-    /// Only a planned opening, never a wake-up replan or a flexible catch-up. The short grace period is the
-    /// target strategy's existing allowance for confirming reads; do not send a continuation before the opening.
-    static func markedOpening(config: AppConfig, decision: Reason?) -> Date? {
-        guard config.automation.autoContinue, let profile = config.activeProfile,
-              decision?.code == "targets.anchor_on_time", let target = decision?.target else { return nil }
+    /// Called only for a real anchorNow, then again at dispatch. Scheduled marks belong to the original
+    /// opening, not the later wall-clock minute. Automatic hours use the machine's current local time.
+    static func permits(config: AppConfig, decision: Reason?, at time: Date) -> Bool {
+        guard config.automation.autoContinue, let decision else { return false }
+        let settings = config.opening
+        if settings.mode == .automatic {
+            return decision.code == "automatic.open" && decision.target == nil && settings.allowsAutomaticContinuation(at: time)
+        }
+        let delayed = settings.configured && settings.missed == .delay && settings.allowDelayedContinuation
+        guard decision.code == "targets.anchor_on_time" || (delayed && decision.code == "targets.anchor_late_within_block"),
+              let target = decision.target else { return false }
         let date = target.addingTimeInterval(-Double(RefreshProfile.windowMinutes * 60))
+        let every = settings.configured && settings.everyScheduled
+        guard let profile = config.activeProfile else { return every }
         let cal = config.plan.calendar()
         let t = LocalTime(minuteOfDay: cal.component(.hour, from: date) * 60 + cal.component(.minute, from: date))
         let end = LocalTime(minuteOfDay: cal.component(.hour, from: target) * 60 + cal.component(.minute, from: target))
-        guard profile.continueAt.contains(t), profile.isAppOpened(windowStartingAt: t),
-              profile.refreshOpening(windowStartingAt: t) == end else { return nil }
-        return date
+        return (every || profile.continueAt.contains(t)) && profile.isAppOpened(windowStartingAt: t)
+            && profile.refreshOpening(windowStartingAt: t) == end
     }
 
-    func dispatch(config: AppConfig, opening: Date, idle: QuotaReading, previouslyHandled: [Date], maxThreads: Int = 200,
+    func dispatch(config: AppConfig, target: Date?, observed: Bool, idle: QuotaReading, previouslyHandled: [Date], maxThreads: Int = 200,
                   reserveOpening: () -> Bool) -> Outcome {
         let cancelled = Reason("continue.cancelled", tr("开窗时点、设置或额度已变化，本次不再发送", "The opening time, settings or quota changed; nothing further will be sent"))
         let ledgerError = Reason("continue.ledger_corrupt", tr("无法核对续跑记录，本次不发送", "Cannot verify the continuation record; nothing will be sent"))
@@ -40,11 +47,16 @@ struct ContinuationRunner {
         // every send (including the tiny fallback). Once our first turn starts, its window need no longer be idle.
         func canStillSend(requireIdle: Bool) -> Bool {
             guard transportAuthorized(), let status = (try? reader.read(count: 1, interval: 0))?.last,
-                  let current = try? store.load(), current.dispatchSignature == config.dispatchSignature else { return false }
-            let time = now(), r = status.reading, elapsed = time.timeIntervalSince(opening)
-            guard (0...TargetTimesStrategy.onTimeGrace).contains(elapsed),
-                  SendGate.ruleBlock(config: current, now: time, ledgerCorrupt: false) == nil,
-                  r.accountTag == tag, !r.limitReached,
+                  transportAuthorized(), let current = try? store.load(), current.dispatchSignature == config.dispatchSignature else { return false }
+            let time = now(), r = status.reading
+            // A long scan cannot turn a single new reading into proof of a different idle period.
+            if requireIdle && time.timeIntervalSince(idle.readAt) > current.safety.maxReadingAgeSeconds { return false }
+            if let target {
+                let opening = target.addingTimeInterval(-Double(RefreshProfile.windowMinutes * 60))
+                guard time >= opening, !observed || time.timeIntervalSince(opening) <= TargetTimesStrategy.onTimeGrace else { return false }
+            }
+            guard SendGate.ruleBlock(config: current, now: time, ledgerCorrupt: false) == nil,
+                  r.accountTag == tag, !r.limitReached, r.readAt >= idle.readAt,
                   let short = r.short, (0..<99.5).contains(short.usedPercent),
                   let weekly = r.weekly, (0..<99.5).contains(weekly.usedPercent),
                   (0...current.safety.maxReadingAgeSeconds).contains(time.timeIntervalSince(r.readAt)),
@@ -52,12 +64,11 @@ struct ContinuationRunner {
             // Re-evaluate the same target as well: a stricter strategy can run out of time before the
             // three-minute confirmation grace does. Exclude only this run's own reservation.
             let context = StrategyContext(now: time, plan: current.plan, weeklyUsedPercent: weekly.usedPercent,
-                                          handledTargets: previouslyHandled, requiredTarget: opening.addingTimeInterval(TimeInterval(RefreshProfile.windowMinutes * 60)))
-            guard let s = current.strategy, let strategy = try? StrategyRegistry.make(s.id, s.parameters),
-                  case .anchorNow(let decision) = strategy.decide(context),
-                  Self.markedOpening(config: current, decision: decision) == opening else { return false }
+                                          handledTargets: previouslyHandled, requiredTarget: target)
+            guard let strategy = current.effectiveStrategy, case .anchorNow(let decision) = strategy.decide(context),
+                  decision.target == target, Self.permits(config: current, decision: decision, at: time) else { return false }
             let view = WindowClassifier.classify(latest: r, previous: idle)
-            return transportAuthorized() && (view.phase == .unanchored || (!requireIdle && view.phase == .active))
+            return view.phase == .unanchored || (!requireIdle && view.phase == .active)
         }
 
         func ordinaryIfSafe() -> Outcome { canStillSend(requireIdle: true) ? .ordinary : .stop(cancelled) }
@@ -94,7 +105,8 @@ struct ContinuationRunner {
                     return FileManager.default.fileExists(atPath: cwd, isDirectory: &dir) && dir.boolValue
                 }
                 guard workspacePresent() else { skip("continue.workspace_missing"); continue }
-                guard canStillSend(requireIdle: started == 0), now().timeIntervalSince(ended) <= Double(hours) * 3600 else {
+                guard canStillSend(requireIdle: started == 0), recovery.isRecent(at: now()),
+                      now().timeIntervalSince(ended) <= Double(hours) * 3600 else {
                     skip("continue.cancelled"); blocked = cancelled; break
                 }
                 if !reserved {
@@ -115,7 +127,8 @@ struct ContinuationRunner {
                                                                 account: (tag, salt)) {
                         // Re-read the original turn and grant after resume (or its active-writer refusal).
                         transportAuthorized() && (try? gateway.lastTurn(threadId: c.threadId)) == c && workspacePresent()
-                            && canStillSend(requireIdle: started == 0) && now().timeIntervalSince(ended) <= Double(hours) * 3600 && transportAuthorized()
+                            && canStillSend(requireIdle: started == 0) && recovery.isRecent(at: now())
+                            && now().timeIntervalSince(ended) <= Double(hours) * 3600
                     }
                     switch receipt {
                     case .queued:

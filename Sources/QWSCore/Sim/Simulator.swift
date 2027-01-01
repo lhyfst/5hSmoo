@@ -162,9 +162,13 @@ public enum Simulator {
                                            observedAt: now, evidence: "sim")
                 }
                 let weeklyPct = rules.weeklyCapacity.map { weeklyUsed / $0 * 100 }
-                let action = DecisionEngine.evaluate(EngineInput(now: now, plan: scenario.plan, calendar: cal, strategy: strategy,
-                                                                 paused: false, window: view, weeklyUsedPercent: weeklyPct,
-                                                                 safety: options.safety, handledTargets: handledTargets))
+                var input = EngineInput(now: now, plan: scenario.plan, calendar: cal, strategy: strategy,
+                                        paused: false, window: view, weeklyUsedPercent: weeklyPct,
+                                        safety: options.safety, handledTargets: handledTargets)
+                if strategy is SkipMissedStrategy, plannedAnchor == m, !justWoke {
+                    input.requiredTarget = time(m + W)
+                }
+                let action = DecisionEngine.evaluate(input)
                 switch action {
                 case .anchorNow(let reason):
                     if anchoredAt == nil && weeklyRemaining() > rules.appRequestCost {

@@ -145,6 +145,106 @@ final class AnchorExecutorTests: XCTestCase {
         cal.date(from: DateComponents(year: 2027, month: 1, day: day, hour: h, minute: m))!
     }
 
+    func enableAutomaticWithoutPlan() throws {
+        try store.update(by: "test") {
+            var settings = OpeningSettings()
+            settings.mode = .automatic
+            $0.applyOpening(settings, continuation: false, at: self.at(0))
+            $0.automation.backgroundRequests = true
+            $0.automation.ruleVersion = AutomationConsent.currentRuleVersion
+        }
+    }
+
+    func testAutomaticOpensWithoutPlanAndRearmsOnlyAfterReset() throws {
+        try enableAutomaticWithoutPlan()
+        let config = try store.load()
+        XCTAssertTrue(config.profiles.isEmpty && config.plan.isEmpty)
+        world.now = at(3, 43)
+        XCTAssertNil(executor().run(trigger: .scheduled, expectedTarget: at(10)).attempt)
+        let lock = try XCTUnwrap(store.tryAcquireExecutorLock())
+        XCTAssertEqual(executor().run(trigger: .scheduled).reason.code, "executor.busy")
+        lock.release()
+        let a = try XCTUnwrap(executor().run(trigger: .scheduled).attempt)
+        XCTAssertNil(a.targetAt)
+        XCTAssertEqual(a.reasonCode, "automatic.open")
+        XCTAssertEqual(a.status, .confirmed)
+        XCTAssertEqual(store.loadHistory().first?.strategy, "automatic")
+        XCTAssertEqual(store.loadHistory().first?.workBlocks, [])
+        let reset = try XCTUnwrap(a.resetsAt)
+        world.anchoredAt = nil // contradictory live report just before the verified reset
+        world.now = reset.addingTimeInterval(-30)
+        XCTAssertNil(executor().run(trigger: .scheduled).attempt)
+        world.now = reset
+        store = ConfigStore(directory: dir)
+        XCTAssertEqual(executor().run(trigger: .scheduled).attempt?.status, .confirmed)
+        XCTAssertEqual(sender.sends, 2)
+    }
+
+    func testAutomaticAmbiguousCrashAndNotCountedNeverRepeatForFloatingIdle() throws {
+        for scenario in ["timeout", "unverified", "notCounted", "crash"] {
+            try setUpWithError()
+            try enableAutomaticWithoutPlan()
+            sender.counts = false
+            if scenario == "crash" {
+                try store.updateAnchorLedger { $0.append(AnchorAttempt(trigger: .scheduled, reasonCode: "automatic.open",
+                                                                       startedAt: self.world.now, accountTag: "acct")) }
+            } else {
+                world.failSingleReads = scenario == "unverified"
+                if scenario == "timeout" { sender.exit = .timeout }
+                XCTAssertEqual(executor().run(trigger: .scheduled).attempt?.status, scenario == "notCounted" ? .notCounted : .unverified)
+                world.failSingleReads = false
+            }
+            store = ConfigStore(directory: dir)
+            for hour in [6, 11, 21] {
+                world.now = at(hour)
+                XCTAssertEqual(executor().run(trigger: .scheduled).reason.code, "executor.idle_handled", scenario)
+            }
+            XCTAssertEqual(sender.sends, scenario == "crash" ? 0 : 1)
+            if scenario == "crash" { XCTAssertEqual(store.loadAnchorLedger().last?.status, .abandoned) }
+            world.anchoredAt = world.now
+            world.used = 10
+            XCTAssertNil(executor().run(trigger: .scheduled).attempt)
+            world.advance(world.window)
+            sender.counts = true
+            sender.exit = .ok
+            XCTAssertEqual(executor().run(trigger: .scheduled).attempt?.status, .confirmed, scenario)
+        }
+    }
+
+    func testAutomaticDefiniteFailuresAllowOnlyOneBackedOffRetryPerIdle() throws {
+        try enableAutomaticWithoutPlan()
+        sender.exit = .launchFailed
+        XCTAssertEqual(executor().run(trigger: .scheduled).attempt?.status, .failed)
+        XCTAssertEqual(executor().run(trigger: .scheduled).reason.code, "executor.backoff")
+        world.advance(11 * 60)
+        XCTAssertEqual(executor().run(trigger: .scheduled).attempt?.status, .failed)
+        world.advance(11 * 60)
+        XCTAssertEqual(executor().run(trigger: .scheduled).reason.code, "executor.attempt_cap")
+        world.advance(6 * 3600)
+        XCTAssertEqual(executor().run(trigger: .scheduled).reason.code, "executor.idle_handled")
+        XCTAssertEqual(sender.sends, 2)
+    }
+
+    func testAutomaticPreservesEligibilityAndTwoFreshReads() throws {
+        for scenario in ["plus", "weekly", "account", "allowed", "future", "stale", "active", "changed"] {
+            try setUpWithError()
+            try enableAutomaticWithoutPlan()
+            let store = self.store!
+            switch scenario {
+            case "plus": world.mutateFirstRead = { $0.planType = "team" }
+            case "weekly": world.weeklyUsed = 98
+            case "account": world.tags = ["a", "b"]
+            case "allowed": world.allowedMissing = true
+            case "future": world.midRead = { self.world.advance(-30) }
+            case "stale": world.midRead = { self.world.advance(180) }
+            case "active": world.anchoredAt = world.now.addingTimeInterval(-900)
+            default: world.midRead = { _ = try? store.update(by: "test") { $0.opening.restricted = true } }
+            }
+            XCTAssertNil(executor().run(trigger: .scheduled).attempt, scenario)
+            XCTAssertEqual(sender.sends, 0, scenario)
+        }
+    }
+
     func testClosedSchedulerHostAndChangedOccurrenceNeverSend() throws {
         try enableAutomation(profile: RefreshProfile(name: "QA", refreshTimes: [LocalTime(10)]))
         let w = world!
