@@ -2,17 +2,22 @@
 
 A *smoother* way to work with Codex’s *five-hour* limit. · [CLI reference](doc/CLI.md) · [MIT](LICENSE)
 
-Codex on ChatGPT Plus has a **five-hour quota window**. On macOS and Windows, 5hSmoo can open it early so the reset falls midway through your work session. Once quota is available again, tasks stopped by the limit can resume at an opening you’ve marked.
+5hSmoo starts the **five-hour Codex quota window** early on macOS and Windows, so you can get fresh quota partway through your work. It can also resume tasks interrupted by the limit.
+
+- **Automatic** — open a window when quota is available and no window is running. No schedule needed.
+- **Scheduled** — choose opening times to aim for a reset during your workday.
+
+**You don’t need to open the Codex desktop app.** Install Codex, sign in with your personal ChatGPT Plus account and leave 5hSmoo running with **Enable** on. Your computer needs to be awake and online. You can lock it or turn off the display.
 
 ## How it works
 
-You choose when to open a window. If no window is active at that time, 5hSmoo sends a small request to Codex. [That first counted request](https://help.openai.com/en/articles/20001516) starts the five-hour clock.
+5hSmoo checks that no window is running before sending a small request to Codex. [The first counted request](https://help.openai.com/en/articles/20001516) starts the five-hour clock.
 
 Suppose you work **08:00–12:00**. If your first request is at 08:00, the reset comes at 13:00, after you finish. **Open at 05:00 instead, and the reset falls at 10:00.** You can use the first window’s remaining quota before 10:00 and fresh quota for the rest of the morning.
 
 ![A 05:00 opening resets at 10:00. During an 08:00–12:00 work session, the first two hours use the remaining quota and the last two use fresh quota.](Resources/Brand/Window-timing-en.svg)
 
-If an opening is missed, macOS may open the window later; Windows skips it. [Late openings and continuation](doc/Scheduling.md).
+If you don’t have regular hours, choose **Automatic**. For example, if you wake your computer at 09:00 and start using Codex at 11:00, a window opened at 09:00 can reset at 14:00 instead of 16:00.
 
 ## Install
 
@@ -41,7 +46,7 @@ Keep my schedule and automatic sending settings unchanged. Tell me the install p
 
 ### Windows x64 (preview)
 
-Automatic opening and continuation are both off by default. Planning and viewing quota do not turn them on.
+Windows requires the native [Codex CLI](https://developers.openai.com/codex/cli/) (`codex.exe`). Once signed in, you can close the terminal. Automatic opening and continuation are both off by default.
 
 1. Download the **Windows x64 portable ZIP** and `SHA256SUMS.txt` from the [latest release](https://github.com/lhyfst/5hSmoo/releases/latest). The Windows preview is unsigned.
 2. Check the ZIP with `Get-FileHash` in PowerShell and compare it with the matching entry in `SHA256SUMS.txt`. Extract it once, keep both executables and the DLLs together, and double-click **`5hSmoo.exe`**. The desktop app is in Chinese; `smoo.exe` is the [command-line interface](doc/CLI.md#windows-x64).
@@ -50,15 +55,17 @@ To uninstall, turn off launch at login if you enabled it, quit 5hSmoo, and delet
 
 ## Set your schedule
 
-Open **Settings → Plan** from the 5hSmoo menu bar icon (macOS) or tray menu (Windows). In the Chinese Windows preview, Plan is the second tab.
+From the menu bar or tray, open **Settings → Openings** (开窗 on Windows). Choose a mode, save it and turn on **Enable**. Edits stay in a draft until saved. Restore the last saved settings to discard changes. Switching modes keeps your plans.
+
+**Automatic** checks on startup, on wake and about every ten minutes. It also checks at a known reset. A reading of 100% remaining alone never triggers a request. To resume interrupted work only at night, turn on continuation and choose **22:00–06:00**. Daytime openings still work as usual.
+
+**Scheduled** lets you choose whether to open late while it’s still useful or skip a missed opening. [How late is too late?](doc/Scheduling.md)
 
 1. **Mark your work hours.** Drag across the **Work** row to mark when you use Codex most.
 2. **Choose when you want fresh quota.** Pick a reset time inside each work period.
-3. **Count back five hours.** Click that earlier time in the **Openings** row. Drag an existing opening to move it.
+3. **Count back five hours.** Click that earlier time in the **Openings** row. Drag an existing opening to move it, then save.
 
-Give a new plan a unique name. **Save plan** on macOS or preview and confirm on Windows to switch to it. Cancel to keep the current plan. On macOS, timeline edits to an existing plan still save automatically.
-
-To run the plan, turn on **Enable** in the menu bar or tray menu and leave 5hSmoo running. Your computer needs to be awake and online at opening time; the screen can be off. For overnight use, **Overview → Settings** has an optional **Prevent idle sleep on AC power** switch.
+Neither mode requires AC power. For unattended use, **Overview → Settings → Prevent idle sleep on AC power** is optional.
 
 <table align="center">
   <thead>
@@ -71,7 +78,7 @@ To run the plan, turn on **Enable** in the menu bar or tray menu and leave 5hSmo
   </tbody>
 </table>
 
-**Resume in the evening:** Add a fourth opening at **20:00**, select it and choose **Open + continue**. Save the plan, then turn on **Allow continuation at opening** in Overview. Only the purple opening can resume an eligible interrupted task; the other three just open windows.
+**Resume in the evening:** Enable continuation at marked openings. Add a fourth opening at **20:00**, choose **Open + continue** and save. Only the purple opening can resume eligible interrupted work. To allow continuation at all four times, choose **Every opening**.
 
 ![macOS example: the 20:00 opening is the only one marked for continuation.](Resources/Brand/Plan-evening-en.png)
 
@@ -84,7 +91,7 @@ Read my plan and, if available, recent usage. Ask for my work hours if they’re
 Aim for a reset midway through each work period; schedule the opening five hours earlier.
 Show me the preview, including work hours, openings, resets and any existing continuation marks.
 After I approve, save that preview using its revision and read the plan back. If it changed, ask again.
-Don’t enable automatic sending or add continuation marks for me.
+Keep my mode and permissions unchanged. Don’t add continuation marks. If I’m in Automatic mode, remind me the timeline only runs in Scheduled mode.
 ```
 
 ## TODO

@@ -1,35 +1,38 @@
-# Late openings and continuation
+# Opening modes and continuation
 
 [English](#english) · [简体中文](#简体中文)
 
 ## English
 
-**Behavior in 0.5.7.** The time you set is when to **open** a window. The **reset** is the end of that window, about five hours after the first counted request. If the previous window is still running, even at 100% used, sending another request cannot start a new one.
+**Automatic** needs no timetable. With background opening enabled, 5hSmoo checks on startup, on wake, after reconnecting, around a known reset and roughly every ten minutes. These are checks, not ten-minute sends. Even with 100% remaining, a window may be running. Two fresh readings must confirm that the five-hour reset is moving with the clock. An active window, insufficient weekly quota, a missing login or an uncertain reading prevents a new opening.
 
-**How late can a Mac open a window?** The default flexible strategy asks whether opening now would still give you fresh quota during the intended work period. When the target reset is inside a work period, it normally reserves the last 15% of that period for using the fresh quota. The cutoff is never earlier than the planned opening. When the target reset is outside all work periods, the default late allowance is 60 minutes. The strict strategy instead uses its configured tolerance (10 minutes by default). These are decision times, not guaranteed send times; the cutoff check allows 30 seconds of scheduling slack. A handled target is not served twice.
+**Scheduled** uses the saved timeline. The time you set is when to **open** a window. The **reset** is about five hours after the first counted request. While editing, the previous settings remain in effect. Saving a mode does not turn on background sending, but if already enabled, the new settings can act immediately.
 
-| Standard day: planned opening | Target reset | Latest ordinary opening, approximately (macOS, flexible) |
+- **Skip** requires the running scheduler to see the opening time. Starting or waking afterward does not catch it up. An on-time check can take up to three minutes to verify the previous reset, account, quota and conversation.
+- **Delay** can open a window late while the reset would still be useful. By default it leaves the last 15% of a work period for fresh quota, or allows up to 60 minutes for a reset outside work periods. It preserves the on-time verification interval. A previous target cannot be served after its reset or more than once.
+
+| Standard day: planned opening | Target reset | Approximate cutoff with delay |
 | --- | --- | --- |
 | 05:00 | 10:00 | 06:24 |
 | 10:00 | 15:00 | 12:15 |
 | 15:00 | 20:00 | 17:15 |
 | 20:00 | 01:00 next day | 21:00 |
 
-For example, the 08:00–12:00 work period is four hours long. Reserving its last 36 minutes gives a latest useful reset of 11:24: to get that reset, open by about 06:24. If the old window ends at 06:02, the 05:00 opening can still happen. If it ends at 06:30, that opening is past its cutoff. Other scheduled openings remain separate. After waking, macOS can reassess an opening missed during that sleep if its target reset is still ahead. This can trigger an ordinary opening, not a continuation. It won’t use a future opening early.
+For example, 15% of 08:00–12:00 is 36 minutes. To get a reset by 11:24, the window must open by about 06:24. If the previous window ends at 06:02, the 05:00 opening may still work. At 06:30 it is too late. These are deadlines, not guaranteed send times.
 
-**Does a continuation mark move with a late opening?** Not in 0.5.7. An **Open + continue** mark at 05:00 allows an eligible continuation from 05:00 through 05:03. Those three minutes are for checking the account, quota, and original conversation. In the 06:02 example the Mac can send the small opening request, but not the continuation. The 24-hour lookback searches *backward* for interrupted conversations; it does not extend the mark. Once 5hSmoo has attempted a continuation, it won’t send a separate opening request for that same opening, even if the continuation was refused.
+**Continuation is optional and separate from opening.** It can resume eligible conversations interrupted by the five-hour limit, at most one per workspace. Continuing can change project files and use quota. If nothing qualifies, only an ordinary opening is considered. Once a continuation is attempted, no extra opener is sent for that opening.
 
-**What if reset times differ by a few seconds?** When checking a continuation, 5hSmoo groups exhaustion readings from the same account and five-hour pool if their reset times are within five seconds of the latest reported end. It waits until that end has passed and recognizes a previously processed recovery even across a minute boundary. This does not extend the three-minute verification period or the 15-minute limit on how far an exhaustion reading can be from the interruption.
+- Automatic: allow starts all day or within a local time range. **22:00–06:00** includes 22:00 but not 06:00. The actual send time counts. The range does not trigger work at 22:00, stop running work at 06:00 or restrict ordinary openings.
+- Scheduled: choose marked openings or every opening. With explicit permission to continue at delayed openings, the same deadline covers both actions. A mark never carries over to a different opening.
+- The lookback (24 hours by default) searches backward for interruptions. A matching exhaustion reading must be within 15 minutes of the interruption. Reset readings for the same account and five-hour pool can differ by up to five seconds. 5hSmoo waits for the latest end and recognizes a processed recovery across minute boundaries.
 
-**What if the previous window ends a few seconds late on Windows?** If the tray was running at the scheduled minute and the previous window is about to end, 5hSmoo can wait for the reset and check twice again within the original deadline. Starting the app or waking the PC after a missed opening still does not catch it up.
-
-**Proposed change (not in 0.5.7).** A continuation mark would follow that same opening until its ordinary cutoff. In the example, recovery at 06:02 could resume an eligible conversation; at 06:30 the opening and its mark would both be skipped. The mark would not move to the next opening.
+**Upgrading:** Existing plans, marks and permissions are retained. Older schedules keep their previous behavior until you explicitly choose new settings: Windows skips missed openings; macOS can reassess missed openings on wake. An old continuation mark alone does not authorize delayed or automatic continuation. Once you save the new mode settings, use this version or newer to edit them; older versions cannot interpret the new configuration.
 
 **Does the screen have to stay on?** No. With the app running, Codex signed in and the computer online, locking the screen or turning off only the display does not stop scheduling. System sleep, hibernation, shutdown or quitting the app does. A closed lid matters only if the computer actually sleeps. 5hSmoo does not wake the machine, and a task that needs human approval still needs it.
 
-On either platform, **Overview → Settings → Prevent idle sleep on AC power** is off by default. With a valid, enabled schedule and AC power, 5hSmoo asks the system not to sleep from inactivity. The display can turn off. Unplugging, disabling the schedule or quitting releases the request. It doesn’t change your power plan or guarantee operation if you close the lid or put the computer to sleep yourself.
+On either platform, **Overview → Settings → Prevent idle sleep on AC power** is off by default. With background opening enabled and AC power, 5hSmoo can ask the system not to sleep from inactivity. Unplugging, disabling opening or quitting releases the request. It doesn’t change your power plan or guarantee operation if you close the lid or put the computer to sleep yourself.
 
-**Launch at login** is separate. On Windows it registers a shortcut for the current user and starts 5hSmoo in the tray after sign-in, not at system boot. It doesn’t enable scheduled sending. If you move the portable folder, turn the option off first, then turn it back on from the new location.
+**Launch at login** is separate. On Windows it registers a shortcut for the current user and starts 5hSmoo in the tray after sign-in, not at system boot. It doesn’t enable sending. If you move the portable folder, turn the option off first, then turn it back on from the new location.
 
 ### macOS menu bar icon
 
@@ -46,30 +49,33 @@ Read the two bars as one symbol, not as separate five-hour and weekly quota gaug
 
 ## 简体中文
 
-**以下是 0.5.7 的实际行为。** 计划里填的是**开窗时刻**；**刷新点**是这次窗口的终点，在第一条计入额度的请求之后约五小时。上一窗还没结束时，即使已用 100%，也不能用一条新请求提前开启下一窗。
+**自动开窗**不用排时间。启用后，5hSmoo 会在启动、唤醒、恢复联网和已知窗口到期时检查，平时约每 10 分钟检查一次。检查不等于发送。即使剩余 100%，也可能已经开窗。只有两次新读数确认五小时刷新时间随当前时间后移，才认定空闲。已有窗口在计时、周额度不足、未登录或读数不确定时都不开新窗。
 
-**Mac 最晚什么时候还会补开？** 默认的柔性策略看的是：现在开窗，五小时后刷新，对原工作段还有没有用？目标刷新点在工作段内时，通常留出末尾 15% 的时间使用新额度，且不会把截止算到原定开窗之前。目标刷新点不在任何工作段内时，默认最多迟到 60 分钟。如果选择严格策略，则按设定的容差判断，默认 10 分钟。这些是策略判断的边界，不保证到那个时刻一定发送；实现另留 30 秒调度余量。同一个已处理目标不会再执行一遍。
+**定时开窗**按已保存的时间轴运行。填的是**开窗时刻**，**刷新点**在第一条计入额度的请求之后约五小时。编辑期间仍按上次保存的配置运行。保存开窗方式不会打开后台总开关；如果已经启用，新设置可能立即执行。
 
-| 默认方案：计划开窗 | 目标刷新 | 普通开窗最晚约可补到（macOS 柔性策略） |
+- **跳过**：运行中的调度器须在计划时刻到达时开始处理。错过后才启动或唤醒不补开。准时开始的检查有最多三分钟核验上一窗到期、账号、额度和原对话。
+- **自动延迟**：只在补开仍有用时尝试。目标刷新点在工作段内时，默认留出末尾 15% 的时间使用新额度；不在工作段内时，默认最多延迟 60 分钟。准时核验时间仍保留。超过目标刷新点不补开，已处理的开窗不会重复执行。
+
+| 默认方案：计划开窗 | 目标刷新 | 自动延迟最晚约可补到 |
 | --- | --- | --- |
 | 05:00 | 10:00 | 06:24 |
 | 10:00 | 15:00 | 12:15 |
 | 15:00 | 20:00 | 17:15 |
 | 20:00 | 次日 01:00 | 21:00 |
 
-例如，08:00–12:00 的工作段有四小时，末尾 15% 是 36 分钟。想在 11:24 前拿到新额度，就要在约 06:24 前开窗。上一窗 06:02 结束，05:00 这一窗还有机会补开；若到 06:30 才结束，就已错过它的截止时间。后续时点仍各自判断。Mac 唤醒后，只会对这次睡眠期间错过、且目标刷新点尚未到达的开窗重新评估。重排只会普通开窗，不补做续跑，也不提前占用未来的开窗。
+例如，08:00–12:00 的工作段有四小时，末尾 15% 是 36 分钟。想在 11:24 前拿到新额度，就要在约 06:24 前开窗。上一窗 06:02 结束，05:00 这一窗还有机会补开；若到 06:30 才结束，就已错过截止时间。截止时间不代表一定会发送。
 
-**补开会把续跑标记一起带过去吗？** 0.5.7 不会。05:00 标记「开窗＋继续」，只允许在 05:00 至 05:03 之间发起符合条件的续跑；三分钟留给账号、额度和原对话的核验。上例 06:02 可以发普通开窗请求，但不能续跑。「回查 24 小时」是往回找中断的对话，不是往后等 24 小时。同一次开窗一旦尝试过续跑，即使被拒绝，也不会再补发普通开窗请求。
+**自动续跑需要单独授权。** 只尝试恢复因五小时额度耗尽而中断、符合条件的原对话，每个工作区最多一条。续跑可能修改项目并消耗额度。没有合格任务时只考虑普通开窗；同一次开窗尝试过续跑，就不再补发小请求。
 
-**同一窗口的刷新时间相差几秒怎么办？** 核验续跑时，5hSmoo 会把同一账号、同一五小时额度池中，刷新时间与最晚报告值相差不超过 5 秒的耗尽读数视为同一窗。程序会等到最晚的刷新时间已过，即使读数跨越整分钟，也会识别已经处理过的恢复记录。续跑核验仍限 3 分钟，耗尽读数仍须在任务中断前后 15 分钟内。
+- 自动模式：全天，或指定本地时间段。**22:00–06:00** 包含 22:00、不含 06:00，以实际发起续跑的时刻为准。不会在 22:00 主动启动任务，也不会在 06:00 打断正在执行的任务。普通开窗不受这个时段限制。
+- 定时模式：指定开窗点，或每次开窗。明确同意延迟续跑后，补开与续跑共用该次开窗的截止时间，标记不会转移到下一窗。
+- 回查时间（默认 24 小时）是往回查找中断任务。耗尽读数须在中断前后 15 分钟内。同一账号、同一五小时额度池的刷新时间允许最多 5 秒偏差，等到最晚时间已过再处理；跨分钟仍会识别已处理的恢复记录。
 
-**Windows 上一窗晚几秒结束怎么办？** 如果托盘运行时经过了计划时刻，且上一窗即将结束，5hSmoo 可以等到实际到期，再在原核验时限内重新读取两次额度。错过计划时刻后才启动或唤醒，仍然不补开。
-
-**讨论中的改法（0.5.7 尚未实现）。** 续跑标记跟随同一次开窗，使用它原有的普通补开截止。上例若在 06:02 恢复额度，可以续跑符合条件的原对话；若在 06:30 才恢复，这次开窗和续跑一起跳过，标记不会转到下一窗。
+**升级说明：** 已有方案、标记和授权保留。在你明确选择新设置前，旧版定时计划沿用原有行为：Windows 错过即跳过，macOS 唤醒后可重新评估错过的开窗。旧标记不自动授权延迟续跑或自动模式续跑。保存新模式后，请使用本版或更新版本编辑，旧版无法识别新配置。
 
 **必须一直亮屏吗？** 不必。应用在运行、Codex 已登录、电脑联网且系统醒着时，锁屏或仅熄屏都可以调度。系统睡眠、休眠、关机或退出应用时不能执行。合盖要看系统是否真的睡眠；5hSmoo 不会唤醒电脑，也不会替你通过需要人工处理的审批。
 
-两端都可在 **概览 → 设置 → 接电时防止自动睡眠** 开启此选项，默认为关。有有效计划、启用自动开窗且接电时，5hSmoo 才请求系统不要因空闲而入睡，屏幕仍可熄灭。拔电、停用计划或退出应用即解除。不更改系统电源方案，也不保证合盖或手动睡眠后仍可运行。
+两端都可在 **概览 → 设置 → 接电时防止自动睡眠** 开启此选项，默认为关。启用后台开窗且接电时，5hSmoo 可以请求系统不要因空闲而入睡。拔电、停用开窗或退出应用即解除。不更改系统电源方案，也不保证合盖或手动睡眠后仍可运行。
 
 「开机自动启动」是独立选项。Windows 会为当前用户登记一个快捷方式，在登录后启动托盘，不是在登录前运行，也不授权发送。如果要移动便携目录，先关闭该项，再从新位置重新开启。
 

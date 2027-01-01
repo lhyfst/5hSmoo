@@ -2,6 +2,25 @@
 
 [English README](../README.md) · [中文首页](../README_zh.md)
 
+## Opening modes · 开窗方式（macOS / Windows）
+
+Preview one example at a time. Adjust the times as needed. On Windows use `.\smoo.exe` in place of `smoo`. 下列示例只预览，不会发送或写入。时间可改，Windows 请将命令名换成 `.\smoo.exe`。
+
+```sh
+smoo plan preview --mode automatic --continuation off --json
+smoo plan preview --mode automatic --continuation on --hours 22:00-06:00 --json
+smoo plan preview --mode scheduled --missed delay --resume marked --continuation on --json
+smoo plan preview --mode scheduled --missed skip --resume every --continuation off --json
+```
+
+`--mode automatic` needs no profile. `--hours all` (default) or `HH:mm-HH:mm` limits **continuation starts**, not ordinary openings. `--mode scheduled` requires both `--missed delay|skip` and `--resume marked|every`. Delay with continuation enabled includes eligible late openings. For portable scripts, edit the timeline separately. A timeline edit alone never changes the mode.
+
+自动模式无需方案。`--hours` 默认全天，仅限制发起续跑的时间，可跨午夜。定时模式须明确错过后补开或跳过，以及仅标记点或每次开窗。选择补开并授权续跑时，授权包含有效期内的补开。编辑时间轴和切换模式请分开预览，单改时间轴不改变模式。
+
+**Only after explicit approval**, repeat the reviewed arguments with `plan apply` in place of `plan preview`, adding `--expect-revision N --confirm` using that preview’s `revision`. This sets continuation permission, **not** the background switch. If already enabled, the new mode can immediately send a request. On conflict, preview again. [Scheduling rules](Scheduling.md).
+
+**本人确认后**才把 `plan preview` 换成 `plan apply`，保留其余参数并追加 `--expect-revision N --confirm`（N 为预览的 `revision`）。这会设置续跑授权，不改变后台总开关；若已经启用，保存后可能立即发送。遇到冲突重新预览。详见[调度规则](Scheduling.md#简体中文)。
+
 ## Windows x64
 
 Open PowerShell in the extracted folder containing **both** executables and their DLLs. `5hSmoo.exe` is the desktop app; `smoo.exe` is the CLI. No `PATH` change is needed. Planning is offline; automatic opening and continuation each require explicit consent on this installation. 在完整解压的程序目录打开 PowerShell。下面四个示例只查看或预览，不授权、不发送。
@@ -23,10 +42,12 @@ Open PowerShell in the extracted folder containing **both** executables and thei
 | `profile list`, `profile use ID_OR_NAME [--expect-revision N]` | List plans and templates; `use` saves the selection. 列出或切换方案；`standard-day` 是可选模板。 |
 | `plan preview` / `apply` with `--continue-at LIST` | Mark a subset of `--open` (e.g. `20:00`); `none` clears the marks. 续跑只能标在已有开窗上，单独标记不授权发送。 |
 | `automation show\|on\|off [--expect-revision N]` | `on` authorizes this installation to make scheduled requests using the eligible signed-in personal Plus account. `off` stops new openings **and** continuations. 显式开启才会发送；关闭后不会再触发。 |
-| `continue show\|on\|off [--expect-revision N]` | Separately authorize resuming eligible interrupted conversations at marked openings. Both grants are required. 续跑另行授权；只在标记的开窗时刻执行，不会在检测到额度恢复时立即发送。 |
+| `continue show\|on\|off [--expect-revision N]` | Read or change continuation permission for the saved scope. Both grants are required. 续跑另行授权，只在允许的开窗时机执行。 |
 | `settings keep-awake show\|on\|off [--expect-revision N]` | Read or set `keepAwakeOnAC` without changing the plan or either sending permission. Default: off. 只读或设置接电防空闲睡眠偏好，不授予开窗或续跑权。 |
 
-Leave `5hSmoo.exe` running in the tray and the PC awake before the opening; missed times are skipped. `smoo.exe scheduler run` is the tray's child process, not a manual send command. 保持托盘运行、电脑醒着；退出应用不会留下后台调度。
+For `automation on` or `continue on` with Automatic, delayed or every-opening settings, also supply `--confirm --expect-revision N`. 自动模式、允许补开或每次续跑时，Windows 启用授权还须加上确认参数和当前修订号。
+
+Leave `5hSmoo.exe` running in the tray and the PC awake and online. Older schedules skip missed openings until the user confirms delay. `smoo.exe scheduler run` is the tray's child process, not a manual send command. 保持托盘运行、电脑醒着且联网；旧版计划在确认允许延迟前仍跳过错过的开窗。退出应用不会留下后台调度。
 
 The GUI and CLI share `%LOCALAPPDATA%\5hSmoo` (`QWS_HOME` can override it with a private absolute local directory). 图形界面与 CLI 共用此计划目录。**The rest of this guide is for macOS only. 下文仅适用于 macOS。**
 
@@ -121,9 +142,9 @@ smoo plan recommend --habit --habit-scope work --blocks 09:00-13:00 --days 14 --
 | `threads [--interrupted] [--limit N] [--show-titles]` | Inspect last-turn status without loading messages. Limit defaults to 15, clamped to 1–100 **before** filtering for quota interruptions. Titles and IDs hidden unless requested. 默认不显示标题和 ID；带 `--show-titles` 的结果留在本机。 |
 | `continue [status]`, `continue on [--hours N]`, `continue off` | View or change **separate continuation permission**. Look back 1–72 whole hours; initially 24, omission keeps the saved value. `off` cancels unsent continuations, not ordinary openings or work already started. 查看或设置续跑总开关；已开始的任务须回原对话停止。 |
 
-**A mark is not consent.** Only a scheduled, marked opening **with both permissions on** can resume eligible original conversations interrupted by the five-hour limit, at most one per workspace. Continuation replaces the tiny opener, can change project files and uses quota. With no eligible thread, only the ordinary opening is considered; after a continuation attempt, no extra opener is sent. Quota recovery alone never triggers a send.
+**A mark is not consent.** Both permissions must be on. At an opening within the allowed scope, 5hSmoo can resume eligible conversations interrupted by the five-hour limit, at most one per workspace. This may change files and consume quota. If none qualify, only an ordinary opening is considered. After attempting a continuation, no extra opener is sent.
 
-**时点标记不是总授权。** 后台开窗授权、续跑授权和当前开窗时点的标记必须同时有效。符合条件时向因五小时额度中断的原对话发送继续指令，而不是多发一次开窗请求；可能改项目、消耗额度。仅额度恢复或仅刷新不会触发。
+**时点标记不是总授权。** 只有后台开窗和续跑均已授权，且本次开窗在允许范围内，才会继续因五小时额度耗尽而中断的原对话，每个工作区最多一条。续跑可能改项目、消耗额度。没有合格任务时只考虑普通开窗，尝试续跑后不会再发小请求。
 
 ## History & tools · 历史、模拟及工具
 
